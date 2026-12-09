@@ -1,0 +1,13 @@
+[package]
+name = "kernel"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+
+[dependencies]
+bootloader_api = "0.11.12"
+uart_16550 = "0.8.0"
+x86_64 = "0.15.2"
+noto-sans-mono-bitmap = { version = "0.3", features = ["font_weights_all", "raster_heights_all"] }
+lazy_static = { version = "1.5.1", features = ["spin_no_std"] }
+spin = "0.9"

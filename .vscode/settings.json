@@ -1,0 +1,7 @@
+{
+    "rust-analyzer.cargo.extraArgs": [
+        "-Z",
+        "bindeps"
+    ],
+    "rust-analyzer.check.allTargets": false
+}

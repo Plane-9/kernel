@@ -1,0 +1,10 @@
+[package]
+name = "kernel_start"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+
+[dependencies]
+bootloader_api = "0.11.12"
+x86_64 = "0.15.2"
+kernel = { path = "../kernel" }

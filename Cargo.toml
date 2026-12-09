@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = ["crates/kernel_start", "crates/kernel"]
+
+[workspace.package]
+license = "MPL-2.0"
+
+[package]
+name = "basic"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+
+[dependencies]
+ovmf-prebuilt = "0.2.4"
+
+[build-dependencies]
+kernel_start = { path = "crates/kernel_start", artifact = "bin", target = "x86_64-unknown-none" }
+bootloader = "0.11.12"

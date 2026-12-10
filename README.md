@@ -40,3 +40,9 @@ rustup toolchain install nightly
 rustup component add llvm-tools-preview --toolchain nightly
 rustup target add x86_64-unknown-none --toolchain nightly
 ```
+
+## Compiling
+For compiling you can simply run ```cargo build``` or ```cargo build --release```.
+
+## Running
+To can run both in ```uefi``` or ```bios``` mode, you just need to run ```cargo run [mode]```.

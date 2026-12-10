@@ -33,8 +33,8 @@ sudo pacman -Syu --needed rustup qemu-system-x86
 ```
 
 
-## Rust-nightly + Toolchain
-To do the croos compilations, it's needed to inform the architecture to which it will be compiled. Rust has the cross compialtion, built-in, so you only need to add the toolchain(Nix users are omisse to this step).
+## Rust-nightly + Tool-chain
+To do the cross-compilations, it's needed to inform the architecture to which it will be compiled. Rust has the cross-compilation, built-in, so you only need to add the tool-chain(Nix users are silent to this step).
 ```
 rustup toolchain install nightly
 rustup component add llvm-tools-preview --toolchain nightly

@@ -6,22 +6,21 @@
 
 extern crate alloc;
 
-mod allocator;
+mod arch;
 mod console;
 mod drivers;
-mod framebuffer;
-mod gdt;
-mod interrupts;
-mod keyboard;
-mod memory;
-mod serial;
-mod terminal;
 mod fs;
+mod input;
+mod memory;
+mod shell;
 
 use bootloader_api::BootInfo;
 use x86_64::VirtAddr;
 
-use crate::framebuffer::{FontSize, FramebufferWriter};
+use crate::{
+    arch::{gdt, interrupts},
+    drivers::framebuffer::{FontSize, FramebufferWriter},
+};
 
 pub fn halt_loop() -> ! {
     loop {
@@ -39,7 +38,7 @@ pub fn main(boot_info: &'static mut BootInfo) {
     interrupts::init(); // Load the IDT and set up the interrupt controller (currently the legacy PIC)
 
     let Some(physical_memory_offset) = boot_info.physical_memory_offset.as_ref().copied() else {
-        println!(
+        serial_println!(
             "{}",
             colored!(
                 31,
@@ -54,7 +53,7 @@ pub fn main(boot_info: &'static mut BootInfo) {
     let mut frame_allocator =
         unsafe { memory::BootInfoFrameAllocator::init(&boot_info.memory_regions) };
 
-    allocator::init_heap(&mut mapper, &mut frame_allocator).expect("heap initialization failed");
+    memory::heap::init_heap(&mut mapper, &mut frame_allocator).expect("heap initialization failed");
     serial_println!("heap initialized");
 
     fs::init().expect("VFS initialization failed");
@@ -76,10 +75,10 @@ pub fn main(boot_info: &'static mut BootInfo) {
     writer.clear();
 
     // The Terminal provides a higher-level interface for writing text to the framebuffer, including handling colors and cursor position
-    let terminal = console::Terminal::new(writer);
-    terminal.set_font_size(FontSize::Size20);
-    console::init(terminal); // Initialize the global terminal for use in the kernel
-    serial_println!("terminal initialized: {:?}", console::dimensions());
+    let console = console::Console::new(writer);
+    console.set_font_size(FontSize::Size20);
+    console::init(console); // Initialize the global terminal for use in the kernel
+    serial_println!("console initialized: {:?}", console::dimensions());
 
     // Print some messages to the terminal to demonstrate that it works
     // This is not the STD println! macro, but a custom implementation that writes to the terminal we just initialized
@@ -88,8 +87,7 @@ pub fn main(boot_info: &'static mut BootInfo) {
         "This is a terminal, or kind of, because it does not have any input handling! So cool, isn't it, right! Don't be afraid of this long message, because it will, hopefully, wrap around to the next line."
     );
 
-    let mut terminal = terminal::Terminal::new();
-    terminal.open();
+    shell::Shell::new().run();
 }
 
 pub fn panic_handler(info: &core::panic::PanicInfo) -> ! {

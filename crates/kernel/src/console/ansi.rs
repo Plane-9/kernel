@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use crate::framebuffer::Color;
+use crate::drivers::framebuffer::Color;
 
 const MAX_PARAMS: usize = 16;
 const MAX_PARAM_VALUE: u16 = 255;

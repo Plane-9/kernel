@@ -1,16 +1,21 @@
 use alloc::{borrow::ToOwned, string::String};
 
-use crate::{colored, console, fs::Path, keyboard::Key, print, println};
+use crate::{
+    colored, console,
+    fs::Path,
+    input::{Key, Keyboard},
+    print, println,
+};
 
-mod shell;
+mod commands;
 
-pub struct Terminal {
+pub struct Shell {
     buffer: String,
     should_exit: bool,
     current_dir: Path,
 }
 
-impl Terminal {
+impl Shell {
     pub fn new() -> Self {
         Self {
             buffer: String::new(),
@@ -19,7 +24,7 @@ impl Terminal {
         }
     }
 
-    pub fn open(&mut self) {
+    pub fn run(&mut self) {
         loop {
             self.render_line();
             let command = self.buffer.trim();
@@ -28,7 +33,7 @@ impl Terminal {
                 break;
             }
 
-            shell::exec(self, command.to_owned());
+            commands::exec(self, command.to_owned());
             self.buffer.clear();
 
             if self.should_exit {
@@ -37,7 +42,7 @@ impl Terminal {
         }
     }
 
-    pub fn close(&mut self) {
+    pub fn exit(&mut self) {
         self.should_exit = true;
     }
 
@@ -45,7 +50,7 @@ impl Terminal {
         self.current_dir = dir;
     }
 
-    pub fn get_current_dir(&self) -> &Path {
+    pub fn current_dir(&self) -> &Path {
         &self.current_dir
     }
 
@@ -53,7 +58,7 @@ impl Terminal {
         print!("{} {} ", self.current_dir, colored!(31, ">"));
 
         loop {
-            let key = match crate::keyboard::Keyboard::wait_for_key() {
+            let key = match Keyboard::wait_for_key() {
                 Ok(key) => key,
                 Err(error) => {
                     println!("\nKeyboard input error: {:?}", error);

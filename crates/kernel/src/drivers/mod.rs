@@ -9,9 +9,13 @@
 //!
 //! - [`pit`]: the 8253/8254 Programmable Interval Timer (system tick).
 //! - [`ps2_keyboard`]: the PS/2 keyboard (raw scancodes).
+//! - [`serial`]: the COM1 UART, used for kernel logs.
+//! - [`framebuffer`]: pixel output and font rendering.
 
+pub mod framebuffer;
 pub mod pit;
 pub mod ps2_keyboard;
+pub mod serial;
 
 /// Initializes the drivers that need setup.
 ///

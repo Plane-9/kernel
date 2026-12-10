@@ -5,10 +5,10 @@ use crate::{
     colored, console,
     fs::{self, FileSystemError, NodeKind, PathExt},
     print, println,
-    terminal::Terminal,
+    shell::Shell,
 };
 
-pub fn exec(term: &mut Terminal, command: String) {
+pub fn exec(shell: &mut Shell, command: String) {
     for command in command
         .lines()
         .flat_map(|line| line.split("&&"))
@@ -24,12 +24,12 @@ pub fn exec(term: &mut Terminal, command: String) {
         let args = &parts[1..];
 
         match command {
-            "exit" => term.close(),
+            "exit" => shell.exit(),
             "help" => println!("This is plane9, a file oriented operational system."),
             "clear" => console::clear(),
             "ls" => {
-                let path = term
-                    .get_current_dir()
+                let path = shell
+                    .current_dir()
                     .join(args.first().copied().unwrap_or("."));
                 match fs::read_dir(&path) {
                     Ok(entries) => {
@@ -55,23 +55,23 @@ pub fn exec(term: &mut Terminal, command: String) {
                     return;
                 }
 
-                let path = term.get_current_dir().join(args[0]);
+                let path = shell.current_dir().join(args[0]);
                 if let Err(err) = fs::create_dir(&path) {
                     println!("mkdir: {}: {}", path, err);
                 }
             }
             "cd" => {
-                let target = term
-                    .get_current_dir()
+                let target = shell
+                    .current_dir()
                     .join(args.first().copied().unwrap_or("/"));
 
                 match fs::locate(&target) {
-                    Ok(located) if located.path.is_dir() => term.set_current_dir(located.path),
+                    Ok(located) if located.path.is_dir() => shell.set_current_dir(located.path),
                     Ok(_) => println!("cd: {}: {}", target, FileSystemError::NotADirectory),
                     Err(err) => println!("cd: {}: {}", target, err),
                 }
             }
-            "pwd" => println!("{}", term.get_current_dir()),
+            "pwd" => println!("{}", shell.current_dir()),
             "cat" => {
                 if args.len() != 1 {
                     println!("Missing file name.");
@@ -79,7 +79,7 @@ pub fn exec(term: &mut Terminal, command: String) {
                     return;
                 }
 
-                let path = term.get_current_dir().join(args[0]);
+                let path = shell.current_dir().join(args[0]);
                 let stat = match path.stat() {
                     Ok(stat) => stat,
                     Err(err) => {
@@ -119,7 +119,7 @@ pub fn exec(term: &mut Terminal, command: String) {
                     return;
                 }
 
-                let path = term.get_current_dir().join(args[0]);
+                let path = shell.current_dir().join(args[0]);
                 if let Err(err) = fs::write_all(&path, &[]) {
                     println!("touch: {}: {}", path, err);
                 }
@@ -129,7 +129,7 @@ pub fn exec(term: &mut Terminal, command: String) {
                 match text.split_once(">") {
                     None => println!("{}", text),
                     Some((content, file)) => {
-                        let path = term.get_current_dir().join(file.trim());
+                        let path = shell.current_dir().join(file.trim());
                         if let Err(err) = fs::write_all(&path, content.trim().as_bytes()) {
                             println!("echo: {}: {}", path, err);
                         }
@@ -143,7 +143,7 @@ pub fn exec(term: &mut Terminal, command: String) {
                     return;
                 }
 
-                let path = term.get_current_dir().join(args[0]);
+                let path = shell.current_dir().join(args[0]);
                 if let Err(err) = fs::remove(&path) {
                     println!("rm: {}: {}", path, err);
                 }

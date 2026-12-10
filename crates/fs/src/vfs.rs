@@ -371,7 +371,7 @@ impl Vfs {
         while written < data.len() {
             let n = provider.write(node.id, offset + written as u64, &data[written..])?;
             if n == 0 {
-                return Err(FileSystemError::IoError);
+                return Err(FileSystemError::WriteZero);
             }
             written += n;
         }

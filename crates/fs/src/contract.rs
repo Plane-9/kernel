@@ -16,6 +16,9 @@ pub enum FileSystemError {
     UnknownProvider,
     TooManyRedirects,
     WouldBlock,
+    InvalidArgument,
+    UnexpectedEof,
+    WriteZero,
     /// Not enough memory or storage to complete the operation.
     NoSpace,
     /// The data is not in the expected format, e.g. a file read as text is not UTF-8.
@@ -39,6 +42,9 @@ impl core::fmt::Display for FileSystemError {
             FileSystemError::UnknownProvider => "unknown filesystem provider",
             FileSystemError::TooManyRedirects => "too many levels of symlinks or attachments",
             FileSystemError::WouldBlock => "operation would block",
+            FileSystemError::InvalidArgument => "invalid argument",
+            FileSystemError::UnexpectedEof => "unexpected end of file",
+            FileSystemError::WriteZero => "write accepted no data",
             FileSystemError::NoSpace => "no space left",
             FileSystemError::InvalidData => "invalid data",
         })
@@ -113,7 +119,11 @@ impl Permissions {
         }
     }
 
-    pub const fn new(owner: PermissionsBits, group: PermissionsBits, other: PermissionsBits) -> Self {
+    pub const fn new(
+        owner: PermissionsBits,
+        group: PermissionsBits,
+        other: PermissionsBits,
+    ) -> Self {
         Self {
             owner,
             group,
@@ -213,6 +223,17 @@ pub struct StatChanges {
     pub size: Option<u64>,
     pub modified: Option<u64>,
     pub name: Option<String>,
+}
+
+impl Default for StatChanges {
+    fn default() -> Self {
+        Self {
+            perms: None,
+            size: None,
+            modified: None,
+            name: None,
+        }
+    }
 }
 
 pub type Result<T> = core::result::Result<T, FileSystemError>;

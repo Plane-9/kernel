@@ -5,12 +5,12 @@ use core::cell::{Ref, RefCell, RefMut};
 
 use crate::{
     console::ansi::{self, AnsiAction, AnsiParser},
-    framebuffer::{Color, FontSize, FontWeight, FramebufferWriter},
+    drivers::framebuffer::{Color, FontSize, FontWeight, FramebufferWriter},
 };
 
 const TAB_WIDTH: usize = 8;
 
-/// A single character cell of the terminal grid.
+/// A single character cell of the console grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cell {
     pub character: char,
@@ -32,14 +32,14 @@ impl Cell {
     }
 }
 
-pub struct Terminal {
-    inner: RefCell<TerminalInner>,
+pub struct Console {
+    inner: RefCell<ConsoleInner>,
 }
 
-impl Terminal {
+impl Console {
     pub fn new(writer: FramebufferWriter) -> Self {
         Self {
-            inner: RefCell::new(TerminalInner::new(writer)),
+            inner: RefCell::new(ConsoleInner::new(writer)),
         }
     }
 
@@ -179,7 +179,7 @@ impl Terminal {
     }
 }
 
-struct TerminalInner {
+struct ConsoleInner {
     writer: FramebufferWriter,
     cols: usize,
     rows: usize,
@@ -197,7 +197,7 @@ struct TerminalInner {
     default_background: Color,
 }
 
-impl TerminalInner {
+impl ConsoleInner {
     fn new(writer: FramebufferWriter) -> Self {
         let cols = writer.width() / writer.char_width();
         let rows = writer.height() / writer.char_height();
@@ -463,7 +463,7 @@ impl TerminalInner {
     }
 }
 
-impl core::fmt::Write for Terminal {
+impl core::fmt::Write for Console {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
         self.write_string(s);
         Ok(())

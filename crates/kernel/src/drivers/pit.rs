@@ -5,7 +5,7 @@
 use x86_64::instructions::port::Port;
 use x86_64::structures::idt::InterruptStackFrame;
 
-use crate::interrupts::{self, Irq};
+use crate::arch::interrupts::{self, Irq};
 
 /// Frequency of the PIT's input clock, in Hz.
 const BASE_FREQUENCY_HZ: u32 = 1_193_182;

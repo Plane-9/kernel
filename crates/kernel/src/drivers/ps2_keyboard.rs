@@ -11,8 +11,8 @@ use x86_64::instructions::port::Port;
 use x86_64::structures::idt::InterruptStackFrame;
 
 use crate::{
-    interrupts::{self, Irq},
-    keyboard::KEYBOARD_HANDLER,
+    arch::interrupts::{self, Irq},
+    input::keyboard::KEYBOARD_HANDLER,
 };
 
 /// PS/2 controller data port.

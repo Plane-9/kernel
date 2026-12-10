@@ -2,6 +2,10 @@
 
 //! Kernel-side owner of the global VFS. The filesystem logic lives in the `plane9-fs` crate.
 
+mod file;
+
+pub use file::*;
+
 pub use plane9_fs::*;
 
 use alloc::{string::String, vec::Vec};

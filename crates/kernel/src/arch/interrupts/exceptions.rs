@@ -5,7 +5,7 @@
 use x86_64::registers::control::Cr2;
 use x86_64::structures::idt::{InterruptDescriptorTable, InterruptStackFrame, PageFaultErrorCode};
 
-use crate::{gdt, serial_println};
+use crate::{arch::gdt, serial_println};
 
 pub(super) fn register_handlers(idt: &mut InterruptDescriptorTable) {
     idt.divide_error.set_handler_fn(divide_error_handler);

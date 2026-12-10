@@ -1,3 +1,5 @@
+pub mod heap;
+
 use bootloader_api::info::{MemoryRegion, MemoryRegionKind, MemoryRegions};
 use x86_64::{
     PhysAddr, VirtAddr,

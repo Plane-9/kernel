@@ -11,3 +11,5 @@ x86_64 = "0.15.2"
 noto-sans-mono-bitmap = { version = "0.3", features = ["font_weights_all", "raster_heights_all"] }
 lazy_static = { version = "1.5.1", features = ["spin_no_std"] }
 spin = "0.9"
+pic8259 = "0.11.0"
+pc-keyboard = "0.7.0"

@@ -1,34 +1,42 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use lazy_static::lazy_static;
-use x86_64::structures::idt::{InterruptDescriptorTable, InterruptStackFrame};
+//! Interrupt handling.
+//!
+//! - [`idt`]: builds and loads the Interrupt Descriptor Table.
+//! - [`exceptions`]: CPU exception handlers (vectors 0..32).
+//! - [`irq`]: hardware interrupt handlers (timer, keyboard, ...).
+//! - [`pic`]: the legacy 8259 PIC.
+//!
+//! The rest of the interrupt code reaches the interrupt controller only
+//! through the `controller` alias below. A replacement (e.g. an APIC module)
+//! must provide the same interface:
+//!
+//! - `fn init()`: set up the controller and unmask the IRQs we handle.
+//! - `fn register_handlers(idt: &mut InterruptDescriptorTable)`: install any
+//!   controller-specific handlers (e.g. spurious interrupts).
+//! - `fn end_of_interrupt(irq: irq::Irq)`: acknowledge a handled IRQ.
 
-use crate::{gdt, println};
+mod exceptions;
+mod idt;
+mod irq;
+mod pic;
 
-lazy_static! {
-    static ref IDT: InterruptDescriptorTable = {
-        let mut idt = InterruptDescriptorTable::new();
-        idt.breakpoint.set_handler_fn(breakpoint_handler);
-        unsafe {
-            idt.double_fault
-                .set_handler_fn(double_fault_handler)
-                .set_stack_index(gdt::DOUBLE_FAULT_IST_INDEX);
-        }
-        idt
-    };
+/// The active interrupt controller.
+use self::pic as controller;
+
+/// Loads the IDT and initializes the interrupt controller.
+///
+/// Interrupts are not enabled here; call
+/// `interrupts::enable()` once the kernel is ready.
+pub fn init() {
+    idt::load();
+    controller::init();
 }
 
-pub fn init_idt() {
-    self::IDT.load();
-}
-
-extern "x86-interrupt" fn breakpoint_handler(stack_frame: InterruptStackFrame) {
-    println!("EXCEPTION: BREAKPOINT\n{:#?}", stack_frame);
-}
-
-extern "x86-interrupt" fn double_fault_handler(
-    stack_frame: InterruptStackFrame,
-    _error_code: u64,
-) -> ! {
-    panic!("EXCEPTION: DOUBLE FAULT\n{:#?}", stack_frame);
+/// Enables interrupts. This is a convenience wrapper around
+/// `x86_64::instructions::interrupts::enable()`.
+/// 
+/// Call only after interrupts::init() has been called and the kernel is ready to handle interrupts.
+pub fn enable() {
+    x86_64::instructions::interrupts::enable();
 }

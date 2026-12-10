@@ -26,7 +26,7 @@ pub fn halt_loop() -> ! {
 pub fn main(boot_info: &'static mut BootInfo) {
     // Initialize the Global Descriptor Table (GDT) and Interrupt Descriptor Table (IDT)
     gdt::init();
-    interrupts::init_idt();
+    interrupts::init(); // Load the IDT and set up the interrupt controller (currently the legacy PIC)
 
     // Initialize the framebuffer and the terminal for output
 
@@ -43,6 +43,8 @@ pub fn main(boot_info: &'static mut BootInfo) {
     let terminal = console::Terminal::new(writer);
     terminal.set_font_size(FontSize::Size20);
     console::init(terminal); // Initialize the global terminal for use in the kernel
+
+    interrupts::enable(); // Enable interrupts **after** the IDT and PIC are set up
 
     // Print some messages to the terminal to demonstrate that it works
     // This is not the STD println! macro, but a custom implementation that writes to the terminal we just initialized

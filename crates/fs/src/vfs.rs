@@ -24,6 +24,7 @@ use crate::contract::{
     AttachSpec, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData, NodeId,
     Permissions, Result, StatChanges,
 };
+use crate::path::Path;
 
 /// Maximum number of attachments and symlinks a single resolution may follow.
 /// Protects against cycles such as a symlink pointing to itself.
@@ -39,6 +40,59 @@ pub struct Node {
     pub instance: InstanceId,
     pub id: NodeId,
 }
+
+/// A node together with the path the lookup actually took to reach it: symlinks are
+/// replaced by their targets and `..` is applied to the real parent.
+///
+/// The path is not stored in `Node` itself because a node can have several paths
+/// (a shared attachment, symlinks), and so `Node` stays `Copy`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Located {
+    pub node: Node,
+    pub path: Path,
+}
+
+/// The route taken while resolving: every node passed through and the name used to enter it.
+/// `nodes[0]` is the root; `names[i]` is the name that led to `nodes[i + 1]`.
+struct Route {
+    nodes: Vec<Node>,
+    names: Vec<String>,
+}
+
+impl Route {
+    fn new(root: Node) -> Self {
+        Self { nodes: vec![root], names: Vec::new() }
+    }
+
+    fn top(&self) -> Node {
+        *self.nodes.last().expect("route always holds the root")
+    }
+
+    fn push(&mut self, node: Node, name: &str) {
+        self.nodes.push(node);
+        self.names.push(name.to_owned());
+    }
+
+    /// `..`: at the root, stays at the root.
+    fn pop(&mut self) {
+        if self.names.pop().is_some() {
+            self.nodes.pop();
+        }
+    }
+
+    fn to_root(&mut self) {
+        self.nodes.truncate(1);
+        self.names.clear();
+    }
+
+    fn into_located(self) -> Located {
+        let path = Path::from_components(self.names.iter().map(String::as_str));
+        Located { node: self.top(), path }
+    }
+}
+
+/// Size of each chunk `read_to_end` asks a provider for.
+const READ_CHUNK: usize = 512;
 
 /// Builds a provider instance from attachment arguments.
 pub type Constructor = fn(&str) -> Result<Arc<dyn FileSystemProvider>>;
@@ -113,33 +167,43 @@ impl Vfs {
     }
 
     /// Resolves an absolute path, following attachments and symlinks, including on the last component.
-    pub fn resolve(&mut self, path: &str) -> Result<Node> {
-        self.resolve_with(path, true)
+    pub fn resolve(&mut self, path: impl AsRef<str>) -> Result<Node> {
+        Ok(self.locate(path)?.node)
     }
 
     /// Resolves an absolute path without following the last component if it is an attachment
     /// or a symlink. Use it to inspect, edit or remove the redirect itself.
-    pub fn resolve_no_follow(&mut self, path: &str) -> Result<Node> {
-        self.resolve_with(path, false)
+    pub fn resolve_no_follow(&mut self, path: impl AsRef<str>) -> Result<Node> {
+        Ok(self.locate_no_follow(path)?.node)
     }
 
-    fn resolve_with(&mut self, path: &str, follow_last: bool) -> Result<Node> {
+    /// Like `resolve`, also returning the real path to the node.
+    pub fn locate(&mut self, path: impl AsRef<str>) -> Result<Located> {
+        self.locate_with(path.as_ref(), true)
+    }
+
+    /// Like `resolve_no_follow`, also returning the real path to the node.
+    pub fn locate_no_follow(&mut self, path: impl AsRef<str>) -> Result<Located> {
+        self.locate_with(path.as_ref(), false)
+    }
+
+    fn locate_with(&mut self, path: &str, follow_last: bool) -> Result<Located> {
         if !path.starts_with('/') {
             return Err(FileSystemError::InvalidPath);
         }
 
-        // The stack records the route taken, so `..` can leave a provider's root and land
-        // back in the parent provider without providers knowing about each other.
-        let mut stack = vec![self.root];
+        // The route records where the lookup came from, so `..` can leave a provider's root
+        // and land back in the parent provider without providers knowing about each other.
+        let mut route = Route::new(self.root);
         let mut redirects = 0;
-        self.walk_path(&mut stack, path, follow_last, &mut redirects)?;
+        self.walk_path(&mut route, path, follow_last, &mut redirects)?;
 
-        Ok(*stack.last().expect("resolution stack is never empty"))
+        Ok(route.into_located())
     }
 
     fn walk_path(
         &mut self,
-        stack: &mut Vec<Node>,
+        route: &mut Route,
         path: &str,
         follow_last: bool,
         redirects: &mut usize,
@@ -152,21 +216,19 @@ impl Vfs {
             match name {
                 "." => continue,
                 ".." => {
-                    if stack.len() > 1 {
-                        stack.pop();
-                    }
+                    route.pop();
                     continue;
                 }
                 _ => {}
             }
 
-            let current = *stack.last().expect("resolution stack is never empty");
+            let current = route.top();
             let provider = self.provider(current.instance)?;
             let id = provider.walk(current.id, name)?;
             let node = Node { instance: current.instance, id };
 
             if is_last && !follow_last {
-                stack.push(node);
+                route.push(node, name);
                 continue;
             }
 
@@ -175,18 +237,19 @@ impl Vfs {
                     Self::count_redirect(redirects)?;
                     let instance = self.get_or_attach(&spec)?;
                     let id = self.provider(instance)?.root()?;
-                    stack.push(Node { instance, id });
+                    // Same name in the path, but the node is the attached instance's root.
+                    route.push(Node { instance, id }, name);
                 }
                 NodeData::Symlink { target } => {
                     Self::count_redirect(redirects)?;
                     // Absolute targets start over from `/`; relative ones from the link's directory,
-                    // which is the current top of the stack.
+                    // which is the current top of the route.
                     if target.starts_with('/') {
-                        stack.truncate(1);
+                        route.to_root();
                     }
-                    self.walk_path(stack, &target, true, redirects)?;
+                    self.walk_path(route, &target, true, redirects)?;
                 }
-                NodeData::File { .. } | NodeData::Directory => stack.push(node),
+                NodeData::File { .. } | NodeData::Directory => route.push(node, name),
             }
         }
 
@@ -283,5 +346,52 @@ impl Vfs {
 
     pub fn set_stat(&self, node: Node, changes: &StatChanges) -> Result<()> {
         self.provider(node.instance)?.set_stat(node.id, changes)
+    }
+
+    /// Reads a whole file. Works for files whose size is unknown (`size: None`), since it
+    /// reads until the provider returns 0 bytes.
+    pub fn read_to_end(&self, node: Node) -> Result<Vec<u8>> {
+        let provider = self.provider(node.instance)?;
+        let mut data = Vec::new();
+        loop {
+            let start = data.len();
+            data.resize(start + READ_CHUNK, 0);
+            let read = provider.read(node.id, start as u64, &mut data[start..])?;
+            data.truncate(start + read);
+            if read == 0 {
+                return Ok(data);
+            }
+        }
+    }
+
+    /// Writes all of `data` at `offset`, repeating if the provider accepts less at a time.
+    pub fn write_all(&self, node: Node, offset: u64, data: &[u8]) -> Result<()> {
+        let provider = self.provider(node.instance)?;
+        let mut written = 0;
+        while written < data.len() {
+            let n = provider.write(node.id, offset + written as u64, &data[written..])?;
+            if n == 0 {
+                return Err(FileSystemError::IoError);
+            }
+            written += n;
+        }
+        Ok(())
+    }
+
+    /// Creates the last component of `path` inside its parent, which must already exist.
+    /// Creating `/` is `AlreadyExists`.
+    pub fn create_at(&mut self, path: &Path, data: NodeData, perms: Permissions) -> Result<Located> {
+        let (parent, name) = path.split().ok_or(FileSystemError::AlreadyExists)?;
+        let parent = self.locate(&parent)?;
+        let node = self.create(parent.node, name, data, perms)?;
+        Ok(Located { node, path: parent.path.join(name) })
+    }
+
+    /// Removes the last component of `path` from its parent. An attachment or symlink there
+    /// is removed itself, not what it points to. Removing `/` is `InvalidPath`.
+    pub fn remove_at(&mut self, path: &Path) -> Result<()> {
+        let (parent, name) = path.split().ok_or(FileSystemError::InvalidPath)?;
+        let parent = self.resolve(&parent)?;
+        self.remove(parent, name)
     }
 }

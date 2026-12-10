@@ -18,6 +18,31 @@ pub enum FileSystemError {
     WouldBlock,
     /// Not enough memory or storage to complete the operation.
     NoSpace,
+    /// The data is not in the expected format, e.g. a file read as text is not UTF-8.
+    InvalidData,
+}
+
+impl core::fmt::Display for FileSystemError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            FileSystemError::NotFound => "no such file or directory",
+            FileSystemError::AlreadyExists => "already exists",
+            FileSystemError::InvalidPath => "invalid path",
+            FileSystemError::PermissionDenied => "permission denied",
+            FileSystemError::IoError => "input/output error",
+            FileSystemError::UnknownError => "unknown error",
+            FileSystemError::Unsupported => "operation not supported",
+            FileSystemError::NotADirectory => "not a directory",
+            FileSystemError::IsADirectory => "is a directory",
+            FileSystemError::NotEmpty => "directory not empty",
+            FileSystemError::Stale => "stale node",
+            FileSystemError::UnknownProvider => "unknown filesystem provider",
+            FileSystemError::TooManyRedirects => "too many levels of symlinks or attachments",
+            FileSystemError::WouldBlock => "operation would block",
+            FileSystemError::NoSpace => "no space left",
+            FileSystemError::InvalidData => "invalid data",
+        })
+    }
 }
 
 /// What an attachment node points to: a provider type (a key in the VFS registry)
@@ -154,6 +179,32 @@ pub struct Metadata {
     pub perms: Permissions,
     pub modified: Option<u64>,
     pub generation: u64,
+}
+
+impl Metadata {
+    pub fn is_dir(&self) -> bool {
+        matches!(self.kind, NodeData::Directory)
+    }
+
+    pub fn is_file(&self) -> bool {
+        matches!(self.kind, NodeData::File { .. })
+    }
+
+    pub fn is_symlink(&self) -> bool {
+        matches!(self.kind, NodeData::Symlink { .. })
+    }
+
+    pub fn is_attachment(&self) -> bool {
+        matches!(self.kind, NodeData::Attachment(_))
+    }
+
+    /// The file size, if this is a file whose size is known.
+    pub fn size(&self) -> Option<u64> {
+        match self.kind {
+            NodeData::File { size } => size,
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

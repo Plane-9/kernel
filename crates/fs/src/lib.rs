@@ -7,8 +7,10 @@
 extern crate alloc;
 
 mod contract;
+mod path;
 pub mod providers;
 mod vfs;
 
 pub use contract::*;
-pub use vfs::{Constructor, InstanceId, MAX_REDIRECTS, Node, Vfs, VfsBuilder};
+pub use path::Path;
+pub use vfs::{Constructor, InstanceId, Located, MAX_REDIRECTS, Node, Vfs, VfsBuilder};

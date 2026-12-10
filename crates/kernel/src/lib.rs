@@ -35,6 +35,51 @@ pub fn halt_loop() -> ! {
     }
 }
 
+pub fn handle_command(command: &str) {
+    match command.trim() {
+        "help" => println!("Ninguem vem te ajudar, desista dos seus sonhso e morra!!"),
+        "clear" => console::clear(),
+        c => println!("Command not found: {}", c)
+    }
+}
+
+pub fn shell() {
+    let mut input_buffer: String = String::from("");
+    loop {
+        print!("{}", colored!(31, " > "));
+        loop {
+            let key = match Keyboard::wait_for_key() {
+                Ok(key) => key,
+                Err(error) => {
+                    serial_println!("Keyboard input error: {:?}", error);
+                    continue;
+                }
+            };
+            
+            match key {
+                Key::Enter => {
+                    print!("\n");
+                    handle_command(&input_buffer[..]);
+                    input_buffer.clear();
+                    break;
+                }
+                Key::Backspace => {
+                    // println!("You pressed Backspace!");
+                    if input_buffer.len() > 0 {
+                        console::backspace();
+                    }
+                    input_buffer.pop();
+                }
+                k if k.is_printable() => {
+                    input_buffer.push(k.as_char().unwrap());
+                    print!("{}", k);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 pub fn main(boot_info: &'static mut BootInfo) {
     serial_println!("kernel main entered");
     // Initialize the Global Descriptor Table (GDT) and Interrupt Descriptor Table (IDT)
@@ -93,29 +138,7 @@ pub fn main(boot_info: &'static mut BootInfo) {
         "This is a terminal, or kind of, because it does not have any input handling! So cool, isn't it, right! Don't be afraid of this long message, because it will, hopefully, wrap around to the next line."
     );
 
-    loop {
-        let key = match Keyboard::wait_for_key() {
-            Ok(key) => key,
-            Err(error) => {
-                serial_println!("Keyboard input error: {:?}", error);
-                continue;
-            }
-        };
-        
-        match key {
-            Key::Enter => {
-                println!("You pressed Enter!");
-            }
-            Key::Backspace => {
-                println!("You pressed Backspace!");
-                console::backspace();
-            }
-            k if k.is_printable() => {
-                // print
-            }
-            _ => {}
-        }
-    }
+    shell();
 }
 
 pub fn panic_handler(info: &core::panic::PanicInfo) -> ! {

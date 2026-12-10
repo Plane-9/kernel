@@ -31,14 +31,6 @@ pub fn halt_loop() -> ! {
     }
 }
 
-pub fn handle_command(command: &str) {
-    match command.trim() {
-        "help" => println!("Ninguem vem te ajudar, desista dos seus sonhso e morra!!"),
-        "clear" => console::clear(),
-        c => println!("Command not found: {}", c),
-    }
-}
-
 pub fn main(boot_info: &'static mut BootInfo) {
     serial_println!("kernel main entered");
     // Initialize the Global Descriptor Table (GDT) and Interrupt Descriptor Table (IDT)

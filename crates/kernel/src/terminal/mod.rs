@@ -59,8 +59,8 @@ impl Terminal {
                 Key::Backspace => {
                     if self.buffer.len() > 0 {
                         console::backspace();
+                        self.buffer.pop();
                     }
-                    self.buffer.pop();
                 }
                 k if k.is_printable() => {
                     self.buffer.push(k.as_char().unwrap());

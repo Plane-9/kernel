@@ -16,4 +16,4 @@ ovmf-prebuilt = "0.2.4"
 
 [build-dependencies]
 kernel_start = { path = "crates/kernel_start", artifact = "bin", target = "x86_64-unknown-none" }
-bootloader = "0.11.12"
+bootloader = "0.11.17"

@@ -8,9 +8,11 @@ mod console;
 mod framebuffer;
 mod gdt;
 mod interrupts;
+mod memory;
 mod serial;
 
 use bootloader_api::BootInfo;
+use x86_64::VirtAddr;
 
 use crate::framebuffer::{FontSize, FramebufferWriter};
 
@@ -43,6 +45,17 @@ pub fn main(boot_info: &'static mut BootInfo) {
     let terminal = console::Terminal::new(writer);
     terminal.set_font_size(FontSize::Size20);
     console::init(terminal); // Initialize the global terminal for use in the kernel
+
+    let Some(physical_memory_offset) = boot_info.physical_memory_offset.as_ref().copied() else {
+        println!("{}", colored!(31, "[ERROR] Physical memory offset not provided by bootloader!"));
+        return;
+    };
+
+    let phys_mem_offset = VirtAddr::new(physical_memory_offset);
+    let mut mapper = unsafe { memory::init(phys_mem_offset) };
+    let mut frame_allocator = unsafe {
+        memory::BootInfoFrameAllocator::init(&boot_info.memory_regions)
+    };
 
     interrupts::enable(); // Enable interrupts **after** the IDT and PIC are set up
 

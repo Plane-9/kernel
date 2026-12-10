@@ -3,9 +3,16 @@
 #![no_std]
 #![no_main]
 
-use bootloader_api::{BootInfo, entry_point};
+use bootloader_api::{BootInfo, BootloaderConfig, config::Mapping, entry_point};
 
-entry_point!(kernel_main);
+const CONFIG: BootloaderConfig = {
+    let mut config = BootloaderConfig::new_default();
+    config.mappings.physical_memory = Some(Mapping::Dynamic);
+
+    config
+};
+
+entry_point!(kernel_main, config = &CONFIG);
 
 // This is the entrypoint for the kernel.
 fn kernel_main(boot_info: &'static mut BootInfo) -> ! {

@@ -80,6 +80,31 @@ impl FramebufferWriter {
         self.fill_rectangle(0, 0, self.width, self.height, color);
     }
 
+    /// Byte offset of pixel `(x, y)`. The caller checks bounds.
+    #[inline]
+    fn offset(&self, x: usize, y: usize) -> usize {
+        (y * self.stride + x) * self.bytes_per_pixel
+    }
+
+    /// The bytes of one pixel in the framebuffer's format, or `None` for
+    /// unsupported formats.
+    #[inline]
+    fn encode(&self, color: Color) -> Option<[u8; 4]> {
+        match self.pixel_format {
+            PixelFormat::Rgb => Some([color.r, color.g, color.b, 0]),
+            PixelFormat::Bgr => Some([color.b, color.g, color.r, 0]),
+            _ => None,
+        }
+    }
+
+    /// Clips a rectangle to the framebuffer, returning its visible `(width, height)`.
+    fn clip(&self, x: usize, y: usize, width: usize, height: usize) -> (usize, usize) {
+        (
+            width.min(self.width.saturating_sub(x)),
+            height.min(self.height.saturating_sub(y)),
+        )
+    }
+
     pub fn fill_rectangle(
         &mut self,
         x: usize,
@@ -88,10 +113,25 @@ impl FramebufferWriter {
         height: usize,
         color: Color,
     ) {
-        for row in y..(y + height) {
-            for col in x..(x + width) {
-                self.write_pixel(col, row, color);
-            }
+        let (width, height) = self.clip(x, y, width, height);
+        let Some(pixel) = self.encode(color) else {
+            return;
+        };
+        if width == 0 || height == 0 {
+            return;
+        }
+
+        let bpp = self.bytes_per_pixel;
+        let row_len = width * bpp;
+
+        // Fill the first row pixel by pixel, then memcpy it into the others.
+        let first = self.offset(x, y);
+        for chunk in self.buffer[first..first + row_len].chunks_exact_mut(bpp) {
+            chunk.copy_from_slice(&pixel[..bpp]);
+        }
+        for row in 1..height {
+            let dest = self.offset(x, y + row);
+            self.buffer.copy_within(first..first + row_len, dest);
         }
     }
 
@@ -99,22 +139,12 @@ impl FramebufferWriter {
         if x >= self.width || y >= self.height {
             return;
         }
-
-        let offset = (y * self.stride + x) * self.bytes_per_pixel;
-
-        match self.pixel_format {
-            PixelFormat::Rgb => {
-                self.buffer[offset] = color.r;
-                self.buffer[offset + 1] = color.g;
-                self.buffer[offset + 2] = color.b;
-            }
-            PixelFormat::Bgr => {
-                self.buffer[offset] = color.b;
-                self.buffer[offset + 1] = color.g;
-                self.buffer[offset + 2] = color.r;
-            }
-            _ => return,
-        }
+        let Some(pixel) = self.encode(color) else {
+            return;
+        };
+        let offset = self.offset(x, y);
+        let bpp = self.bytes_per_pixel;
+        self.buffer[offset..offset + bpp].copy_from_slice(&pixel[..bpp]);
     }
 
     pub fn read_pixel(&self, x: usize, y: usize) -> Option<Color> {
@@ -122,7 +152,7 @@ impl FramebufferWriter {
             return None;
         }
 
-        let offset = (y * self.stride + x) * self.bytes_per_pixel;
+        let offset = self.offset(x, y);
 
         match self.pixel_format {
             PixelFormat::Rgb => Some(Color::new(
@@ -140,22 +170,11 @@ impl FramebufferWriter {
     }
 
     pub fn copy_pixel(&mut self, src_x: usize, src_y: usize, dest_x: usize, dest_y: usize) {
-        if src_x >= self.width
-            || src_y >= self.height
-            || dest_x >= self.width
-            || dest_y >= self.height
-        {
-            return;
-        }
-
-        let color = match self.read_pixel(src_x, src_y) {
-            Some(c) => c,
-            None => return,
-        };
-
-        self.write_pixel(dest_x, dest_y, color);
+        self.copy_rectangle(src_x, src_y, 1, 1, dest_x, dest_y);
     }
 
+    /// Copies a rectangle within the framebuffer. Overlapping source and
+    /// destination are handled (each row is a `memmove`).
     pub fn copy_rectangle(
         &mut self,
         src_x: usize,
@@ -165,10 +184,26 @@ impl FramebufferWriter {
         dest_x: usize,
         dest_y: usize,
     ) {
-        for y in 0..height {
-            for x in 0..width {
-                self.copy_pixel(src_x + x, src_y + y, dest_x + x, dest_y + y);
-            }
+        let (src_w, src_h) = self.clip(src_x, src_y, width, height);
+        let (dst_w, dst_h) = self.clip(dest_x, dest_y, width, height);
+        let (width, height) = (src_w.min(dst_w), src_h.min(dst_h));
+        if width == 0 || height == 0 {
+            return;
+        }
+
+        let row_len = width * self.bytes_per_pixel;
+        let mut copy_row = |row: usize| {
+            let src = self.offset(src_x, src_y + row);
+            let dest = self.offset(dest_x, dest_y + row);
+            self.buffer.copy_within(src..src + row_len, dest);
+        };
+
+        // Moving up: copy top-down; moving down: bottom-up, so rows are
+        // read before they are overwritten.
+        if dest_y <= src_y {
+            (0..height).for_each(&mut copy_row);
+        } else {
+            (0..height).rev().for_each(&mut copy_row);
         }
     }
 
@@ -183,11 +218,21 @@ impl FramebufferWriter {
         let Some(raster) = get_raster(c, self.font_weight.into(), self.font_size.into()) else {
             return;
         };
+        if self.encode(foreground).is_none() {
+            return;
+        }
 
-        for (row_idx, row) in raster.raster().iter().enumerate() {
-            for (col_idx, intensity) in row.iter().enumerate() {
-                let color = background.mix(&foreground, (*intensity as f32) / 255.0);
-                self.write_pixel(x + col_idx, y + row_idx, color);
+        let bpp = self.bytes_per_pixel;
+        let rows = raster.raster();
+        let (width, height) = self.clip(x, y, raster.width(), rows.len());
+
+        for (row_idx, row) in rows.iter().take(height).enumerate() {
+            let mut offset = self.offset(x, y + row_idx);
+            for &intensity in row.iter().take(width) {
+                let color = background.lerp(&foreground, intensity);
+                let pixel = self.encode(color).unwrap();
+                self.buffer[offset..offset + bpp].copy_from_slice(&pixel[..bpp]);
+                offset += bpp;
             }
         }
     }

@@ -33,6 +33,18 @@ impl Color {
         Color { r, g, b }
     }
 
+    /// Integer blend: `amount` 0 gives `self`, 255 gives `other`.
+    /// Avoids floats, which are software-emulated on the kernel target.
+    pub fn lerp(&self, other: &Color, amount: u8) -> Color {
+        let a = amount as u16;
+        let blend = |from: u8, to: u8| ((from as u16 * (255 - a) + to as u16 * a + 127) / 255) as u8;
+        Color {
+            r: blend(self.r, other.r),
+            g: blend(self.g, other.g),
+            b: blend(self.b, other.b),
+        }
+    }
+
     pub fn to_array(&self) -> [u8; 3] {
         [self.r, self.g, self.b]
     }

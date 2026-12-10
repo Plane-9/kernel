@@ -4,45 +4,26 @@ use spin::Mutex;
 
 pub const KEYBOARD_BUFF_SIZE: usize = 16;
 
+/// A decoded key press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
-    A,
-    B,
-    C,
-    D,
-    E,
-    F,
-    G,
-    H,
-    I,
-    J,
-    K,
-    L,
-    M,
-    N,
-    O,
-    P,
-    Q,
-    R,
-    S,
-    T,
-    U,
-    V,
-    W,
-    X,
-    Y,
-    Z,
+    Char(char),
 
-    Digit0,
-    Digit1,
-    Digit2,
-    Digit3,
-    Digit4,
-    Digit5,
-    Digit6,
-    Digit7,
-    Digit8,
-    Digit9,
+    Enter,
+    Tab,
+    Backspace,
+    Escape,
+    Delete,
+    Insert,
+
+    UpArrow,
+    DownArrow,
+    LeftArrow,
+    RightArrow,
+    Home,
+    End,
+    PageUp,
+    PageDown,
 
     F1,
     F2,
@@ -57,50 +38,35 @@ pub enum Key {
     F11,
     F12,
 
-    Space,
-
-    Backspace,
-    Enter,
-    Tab,
-    Escape,
-    UpArrow,
-    DownArrow,
-    LeftArrow,
-    RightArrow,
-    Home,
-    End,
-    PageUp,
-    PageDown,
-    Insert,
-    Delete,
     PrintScreen,
     SysRq,
     ScrollLock,
     PauseBreak,
     CapsLock,
     NumLock,
-    NumpadAdd,
-    NumpadSubtract,
-    NumpadMultiply,
-    NumpadDivide,
-    NumpadDecimal,
-    Numpad0,
-    Numpad1,
-    Numpad2,
-    Numpad3,
-    Numpad4,
-    Numpad5,
-    Numpad6,
-    Numpad7,
-    Numpad8,
-    Numpad9,
+
     Ctrl,
     Alt,
     Shift,
     Meta,
     Menu,
-    Character(char),
+
     Unknown,
+}
+
+impl Key {
+    /// The character this key types, if it is printable.
+    pub const fn as_char(self) -> Option<char> {
+        match self {
+            Self::Char(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// Whether this key produces a visible character (space included).
+    pub const fn is_printable(self) -> bool {
+        matches!(self, Self::Char(_))
+    }
 }
 
 static KEYBOARD_CONFIG: Mutex<pc_keyboard::Keyboard<layouts::Us104Key, ScancodeSet1>> =
@@ -111,52 +77,75 @@ static KEYBOARD_CONFIG: Mutex<pc_keyboard::Keyboard<layouts::Us104Key, ScancodeS
     ));
 
 impl core::fmt::Display for Key {
+    /// Printable keys show their character; the others show their name.
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Character(character) => write!(formatter, "{character}"),
-            Self::Digit0 => formatter.write_str("0"),
-            Self::Digit1 => formatter.write_str("1"),
-            Self::Digit2 => formatter.write_str("2"),
-            Self::Digit3 => formatter.write_str("3"),
-            Self::Digit4 => formatter.write_str("4"),
-            Self::Digit5 => formatter.write_str("5"),
-            Self::Digit6 => formatter.write_str("6"),
-            Self::Digit7 => formatter.write_str("7"),
-            Self::Digit8 => formatter.write_str("8"),
-            Self::Digit9 => formatter.write_str("9"),
+            Self::Char(character) => write!(formatter, "{character}"),
             _ => write!(formatter, "{self:?}"),
         }
     }
 }
 
-fn uppercase_letter_key(character: char) -> Key {
+/// Maps a character produced by the layout to a key.
+fn key_from_char(character: char) -> Key {
     match character {
-        'A' => Key::A,
-        'B' => Key::B,
-        'C' => Key::C,
-        'D' => Key::D,
-        'E' => Key::E,
-        'F' => Key::F,
-        'G' => Key::G,
-        'H' => Key::H,
-        'I' => Key::I,
-        'J' => Key::J,
-        'K' => Key::K,
-        'L' => Key::L,
-        'M' => Key::M,
-        'N' => Key::N,
-        'O' => Key::O,
-        'P' => Key::P,
-        'Q' => Key::Q,
-        'R' => Key::R,
-        'S' => Key::S,
-        'T' => Key::T,
-        'U' => Key::U,
-        'V' => Key::V,
-        'W' => Key::W,
-        'X' => Key::X,
-        'Y' => Key::Y,
-        'Z' => Key::Z,
+        '\n' | '\r' => Key::Enter,
+        '\t' => Key::Tab,
+        '\u{8}' => Key::Backspace,
+        '\u{1b}' => Key::Escape,
+        '\u{7f}' => Key::Delete,
+        c if c.is_control() => Key::Unknown,
+        c => Key::Char(c),
+    }
+}
+
+/// Maps a key the layout did not turn into a character.
+fn key_from_code(code: KeyCode) -> Key {
+    match code {
+        KeyCode::Escape => Key::Escape,
+        KeyCode::Backspace => Key::Backspace,
+        KeyCode::Tab => Key::Tab,
+        KeyCode::Return | KeyCode::NumpadEnter => Key::Enter,
+        KeyCode::Spacebar => Key::Char(' '),
+
+        KeyCode::F1 => Key::F1,
+        KeyCode::F2 => Key::F2,
+        KeyCode::F3 => Key::F3,
+        KeyCode::F4 => Key::F4,
+        KeyCode::F5 => Key::F5,
+        KeyCode::F6 => Key::F6,
+        KeyCode::F7 => Key::F7,
+        KeyCode::F8 => Key::F8,
+        KeyCode::F9 => Key::F9,
+        KeyCode::F10 => Key::F10,
+        KeyCode::F11 => Key::F11,
+        KeyCode::F12 => Key::F12,
+
+        // With Num Lock off the numpad acts as the navigation cluster.
+        KeyCode::Insert | KeyCode::Numpad0 => Key::Insert,
+        KeyCode::Delete | KeyCode::NumpadPeriod => Key::Delete,
+        KeyCode::Home | KeyCode::Numpad7 => Key::Home,
+        KeyCode::End | KeyCode::Numpad1 => Key::End,
+        KeyCode::PageUp | KeyCode::Numpad9 => Key::PageUp,
+        KeyCode::PageDown | KeyCode::Numpad3 => Key::PageDown,
+        KeyCode::ArrowUp | KeyCode::Numpad8 => Key::UpArrow,
+        KeyCode::ArrowDown | KeyCode::Numpad2 => Key::DownArrow,
+        KeyCode::ArrowLeft | KeyCode::Numpad4 => Key::LeftArrow,
+        KeyCode::ArrowRight | KeyCode::Numpad6 => Key::RightArrow,
+
+        KeyCode::PrintScreen => Key::PrintScreen,
+        KeyCode::SysRq => Key::SysRq,
+        KeyCode::ScrollLock => Key::ScrollLock,
+        KeyCode::PauseBreak => Key::PauseBreak,
+        KeyCode::CapsLock => Key::CapsLock,
+        KeyCode::NumpadLock => Key::NumLock,
+
+        KeyCode::LShift | KeyCode::RShift => Key::Shift,
+        KeyCode::LControl | KeyCode::RControl => Key::Ctrl,
+        KeyCode::LAlt | KeyCode::RAltGr => Key::Alt,
+        KeyCode::LWin | KeyCode::RWin => Key::Meta,
+        KeyCode::Apps => Key::Menu,
+
         _ => Key::Unknown,
     }
 }
@@ -231,92 +220,8 @@ impl Keyboard {
         };
 
         let key = match key {
-            DecodedKey::Unicode(character) => match character {
-                'a'..='z' => Key::Character(character),
-                'A'..='Z' => uppercase_letter_key(character),
-                '0' => Key::Digit0,
-                '1' => Key::Digit1,
-                '2' => Key::Digit2,
-                '3' => Key::Digit3,
-                '4' => Key::Digit4,
-                '5' => Key::Digit5,
-                '6' => Key::Digit6,
-                '7' => Key::Digit7,
-                '8' => Key::Digit8,
-                '9' => Key::Digit9,
-                ' ' => Key::Space,
-                '\n' | '\r' => Key::Enter,
-                '\t' => Key::Tab,
-                '\u{8}' => Key::Backspace,
-                '\u{1b}' => Key::Escape,
-                character => Key::Character(character),
-            },
-            DecodedKey::RawKey(key) => match key {
-                KeyCode::Escape => Key::Escape,
-                KeyCode::F1 => Key::F1,
-                KeyCode::F2 => Key::F2,
-                KeyCode::F3 => Key::F3,
-                KeyCode::F4 => Key::F4,
-                KeyCode::F5 => Key::F5,
-                KeyCode::F6 => Key::F6,
-                KeyCode::F7 => Key::F7,
-                KeyCode::F8 => Key::F8,
-                KeyCode::F9 => Key::F9,
-                KeyCode::F10 => Key::F10,
-                KeyCode::F11 => Key::F11,
-                KeyCode::F12 => Key::F12,
-                KeyCode::PrintScreen => Key::PrintScreen,
-                KeyCode::SysRq => Key::SysRq,
-                KeyCode::ScrollLock => Key::ScrollLock,
-                KeyCode::PauseBreak => Key::PauseBreak,
-                KeyCode::Key0 => Key::Digit0,
-                KeyCode::Key1 => Key::Digit1,
-                KeyCode::Key2 => Key::Digit2,
-                KeyCode::Key3 => Key::Digit3,
-                KeyCode::Key4 => Key::Digit4,
-                KeyCode::Key5 => Key::Digit5,
-                KeyCode::Key6 => Key::Digit6,
-                KeyCode::Key7 => Key::Digit7,
-                KeyCode::Key8 => Key::Digit8,
-                KeyCode::Key9 => Key::Digit9,
-                KeyCode::Backspace => Key::Backspace,
-                KeyCode::Insert => Key::Insert,
-                KeyCode::Home => Key::Home,
-                KeyCode::PageUp => Key::PageUp,
-                KeyCode::NumpadLock => Key::NumLock,
-                KeyCode::Tab => Key::Tab,
-                KeyCode::Delete => Key::Delete,
-                KeyCode::End => Key::End,
-                KeyCode::PageDown => Key::PageDown,
-                KeyCode::Numpad7 => Key::Numpad7,
-                KeyCode::Numpad8 => Key::Numpad8,
-                KeyCode::Numpad9 => Key::Numpad9,
-                KeyCode::NumpadAdd => Key::NumpadAdd,
-                KeyCode::NumpadDivide => Key::NumpadDivide,
-                KeyCode::NumpadMultiply => Key::NumpadMultiply,
-                KeyCode::NumpadSubtract => Key::NumpadSubtract,
-                KeyCode::Numpad4 => Key::Numpad4,
-                KeyCode::Numpad5 => Key::Numpad5,
-                KeyCode::Numpad6 => Key::Numpad6,
-                KeyCode::Numpad1 => Key::Numpad1,
-                KeyCode::Numpad2 => Key::Numpad2,
-                KeyCode::Numpad3 => Key::Numpad3,
-                KeyCode::Numpad0 => Key::Numpad0,
-                KeyCode::NumpadPeriod => Key::NumpadDecimal,
-                KeyCode::CapsLock => Key::CapsLock,
-                KeyCode::Return | KeyCode::NumpadEnter => Key::Enter,
-                KeyCode::LShift | KeyCode::RShift => Key::Shift,
-                KeyCode::LControl | KeyCode::RControl => Key::Ctrl,
-                KeyCode::LAlt | KeyCode::RAltGr => Key::Alt,
-                KeyCode::LWin | KeyCode::RWin => Key::Meta,
-                KeyCode::Apps => Key::Menu,
-                KeyCode::Spacebar => Key::Space,
-                KeyCode::ArrowUp => Key::UpArrow,
-                KeyCode::ArrowDown => Key::DownArrow,
-                KeyCode::ArrowLeft => Key::LeftArrow,
-                KeyCode::ArrowRight => Key::RightArrow,
-                _ => Key::Unknown,
-            },
+            DecodedKey::Unicode(character) => key_from_char(character),
+            DecodedKey::RawKey(code) => key_from_code(code),
         };
 
         Ok(Some(key))

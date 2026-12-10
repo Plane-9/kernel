@@ -3,6 +3,7 @@
 //! Kernel-side owner of the global VFS. The filesystem logic lives in the `plane9-fs` crate.
 
 mod file;
+pub mod providers;
 
 pub use file::*;
 
@@ -10,6 +11,8 @@ pub use plane9_fs::*;
 
 use alloc::{string::String, vec::Vec};
 use plane9_fs::{providers::ramfs::RamFsProvider};
+
+use crate::fs::providers::dev::DeviceProvider;
 
 static VFS: spin::Once<spin::Mutex<Vfs>> = spin::Once::new();
 
@@ -23,6 +26,7 @@ fn root_spec() -> AttachSpec {
 pub fn init() -> Result<()> {
     let mut builder = VfsBuilder::new();
     builder.register::<RamFsProvider>("ramfs");
+    builder.register::<DeviceProvider>("dev");
     init_with(builder, root_spec())
 }
 

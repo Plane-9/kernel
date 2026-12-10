@@ -59,6 +59,9 @@ pub fn main(boot_info: &'static mut BootInfo) {
     fs::init().expect("VFS initialization failed");
     serial_println!("vfs initialized: ramfs at /");
 
+    fs::providers::dev::init().expect("devfs initialization failed");
+    serial_println!("devfs initialized: /dev");
+
     drivers::init(); // Program the PIT tick rate before any IRQ can fire
 
     interrupts::enable(); // Enable interrupts **after** the IDT, PIC and drivers are set up

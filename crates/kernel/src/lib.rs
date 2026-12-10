@@ -16,6 +16,7 @@ mod keyboard;
 mod memory;
 mod serial;
 mod terminal;
+mod fs;
 
 use bootloader_api::BootInfo;
 use x86_64::VirtAddr;
@@ -55,6 +56,9 @@ pub fn main(boot_info: &'static mut BootInfo) {
 
     allocator::init_heap(&mut mapper, &mut frame_allocator).expect("heap initialization failed");
     serial_println!("heap initialized");
+
+    fs::init().expect("VFS initialization failed");
+    serial_println!("vfs initialized: ramfs at /");
 
     drivers::init(); // Program the PIT tick rate before any IRQ can fire
 

@@ -7,6 +7,7 @@ mod shell;
 pub struct Terminal {
     buffer: String,
     should_exit: bool,
+    current_dir: String,
 }
 
 impl Terminal {
@@ -14,6 +15,7 @@ impl Terminal {
         Self {
             buffer: String::new(),
             should_exit: false,
+            current_dir: String::from("/"),
         }
     }
 
@@ -39,8 +41,16 @@ impl Terminal {
         self.should_exit = true;
     }
 
+    pub fn set_current_dir(&mut self, dir: String) {
+        self.current_dir = dir;
+    }
+
+    pub fn get_current_dir(&self) -> &str {
+        &self.current_dir
+    }
+
     fn render_line(&mut self) {
-        print!("{}", colored!(31, " > "));
+        print!("{} {} ", self.current_dir, colored!(31, ">"));
 
         loop {
             let key = match crate::keyboard::Keyboard::wait_for_key() {

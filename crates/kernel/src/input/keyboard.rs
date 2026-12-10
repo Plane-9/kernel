@@ -8,6 +8,8 @@ pub const KEYBOARD_BUFF_SIZE: usize = 16;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Char(char),
+    /// Ctrl + a letter, as the lowercase letter: Ctrl+D is `Control('d')`.
+    Control(char),
 
     Enter,
     Tab,
@@ -73,7 +75,7 @@ static KEYBOARD_CONFIG: Mutex<pc_keyboard::Keyboard<layouts::Us104Key, ScancodeS
     Mutex::new(pc_keyboard::Keyboard::new(
         ScancodeSet1::new(),
         layouts::Us104Key,
-        HandleControl::Ignore,
+        HandleControl::MapLettersToUnicode,
     ));
 
 impl core::fmt::Display for Key {
@@ -94,6 +96,7 @@ fn key_from_char(character: char) -> Key {
         '\u{8}' => Key::Backspace,
         '\u{1b}' => Key::Escape,
         '\u{7f}' => Key::Delete,
+        c @ '\u{1}'..='\u{1a}' => Key::Control((b'a' + c as u8 - 1) as char),
         c if c.is_control() => Key::Unknown,
         c => Key::Char(c),
     }

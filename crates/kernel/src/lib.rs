@@ -8,10 +8,9 @@ mod console;
 mod framebuffer;
 mod gdt;
 mod interrupts;
+mod serial;
 
 use bootloader_api::BootInfo;
-use core::fmt::Write;
-use uart_16550::{Config, Uart16550Tty, backend::PioBackend};
 
 use crate::framebuffer::{FontSize, FramebufferWriter};
 
@@ -53,15 +52,8 @@ pub fn main(boot_info: &'static mut BootInfo) {
     );
 }
 
-fn serial() -> Uart16550Tty<PioBackend> {
-    // Connects to the serial port at 0x3F8 (COM1) with default configuration
-    unsafe { Uart16550Tty::new_port(0x3F8, Config::default()) }
-        .expect("should initialize serial device from valid config and valid port")
-}
-
 pub fn panic_handler(info: &core::panic::PanicInfo) -> ! {
     // On panic, we want to print the panic information to the serial port and then halt the CPU
-    let mut port = serial();
-    writeln!(port, "PANIC: {}", info).unwrap();
+    serial_println!("PANIC: {}", info);
     halt_loop();
 }

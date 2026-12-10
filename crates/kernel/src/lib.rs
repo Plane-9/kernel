@@ -4,13 +4,17 @@
 #![no_main]
 #![feature(abi_x86_interrupt)]
 
+extern crate alloc;
+
 mod console;
 mod framebuffer;
 mod gdt;
 mod interrupts;
 mod memory;
 mod serial;
+mod allocator;
 
+use alloc::{boxed::Box, string::String, vec};
 use bootloader_api::BootInfo;
 use x86_64::VirtAddr;
 
@@ -57,6 +61,9 @@ pub fn main(boot_info: &'static mut BootInfo) {
         memory::BootInfoFrameAllocator::init(&boot_info.memory_regions)
     };
 
+    allocator::init_heap(&mut mapper, &mut frame_allocator)
+        .expect("heap initialization failed");
+
     interrupts::enable(); // Enable interrupts **after** the IDT and PIC are set up
 
     // Print some messages to the terminal to demonstrate that it works
@@ -65,6 +72,15 @@ pub fn main(boot_info: &'static mut BootInfo) {
     println!(
         "This is a terminal, or kind of, because it does not have any input handling! So cool, isn't it, right! Don't be afraid of this long message, because it will, hopefully, wrap around to the next line."
     );
+
+    let a = Box::new(42);
+    println!("Boxed value: {}", a);
+
+    let values = vec![1, 2, 3, 4, 5];
+    println!("Vector values: {:?}", values);
+
+    let string = String::from("Hello, world!");
+    println!("String: {}", string);
 }
 
 pub fn panic_handler(info: &core::panic::PanicInfo) -> ! {

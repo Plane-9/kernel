@@ -1,0 +1,8 @@
+[package]
+name = "plane9-fs"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+
+[dependencies]
+spin = "0.9"

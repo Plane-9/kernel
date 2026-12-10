@@ -1,0 +1,233 @@
+use alloc::{string::String, vec::Vec};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileSystemError {
+    NotFound,
+    AlreadyExists,
+    InvalidPath,
+    PermissionDenied,
+    IoError,
+    UnknownError,
+    Unsupported,
+    NotADirectory,
+    IsADirectory,
+    NotEmpty,
+    Stale,
+    UnknownProvider,
+    TooManyRedirects,
+    WouldBlock,
+    /// Not enough memory or storage to complete the operation.
+    NoSpace,
+}
+
+/// What an attachment node points to: a provider type (a key in the VFS registry)
+/// and the arguments its constructor receives.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AttachSpec {
+    pub provider: String,
+    pub args: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PermissionsBits {
+    pub read: bool,
+    pub write: bool,
+    pub execute: bool,
+}
+
+impl PermissionsBits {
+    pub const fn new(read: bool, write: bool, execute: bool) -> Self {
+        Self {
+            read,
+            write,
+            execute,
+        }
+    }
+
+    pub const fn read_only() -> Self {
+        Self::new(true, false, false)
+    }
+
+    pub const fn read_write() -> Self {
+        Self::new(true, true, false)
+    }
+
+    pub const fn all() -> Self {
+        Self::new(true, true, true)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Permissions {
+    pub owner: PermissionsBits,
+    pub group: PermissionsBits,
+    pub other: PermissionsBits,
+}
+
+impl Permissions {
+    pub fn from_octal(octal: u16) -> Self {
+        let owner = PermissionsBits::new(
+            (octal & 0o400) != 0,
+            (octal & 0o200) != 0,
+            (octal & 0o100) != 0,
+        );
+        let group = PermissionsBits::new(
+            (octal & 0o040) != 0,
+            (octal & 0o020) != 0,
+            (octal & 0o010) != 0,
+        );
+        let other = PermissionsBits::new(
+            (octal & 0o004) != 0,
+            (octal & 0o002) != 0,
+            (octal & 0o001) != 0,
+        );
+        Self {
+            owner,
+            group,
+            other,
+        }
+    }
+
+    pub const fn new(owner: PermissionsBits, group: PermissionsBits, other: PermissionsBits) -> Self {
+        Self {
+            owner,
+            group,
+            other,
+        }
+    }
+
+    pub const fn read_only() -> Self {
+        Self::new(
+            PermissionsBits::read_only(),
+            PermissionsBits::read_only(),
+            PermissionsBits::read_only(),
+        )
+    }
+
+    pub const fn read_write() -> Self {
+        Self::new(
+            PermissionsBits::read_write(),
+            PermissionsBits::read_only(),
+            PermissionsBits::read_only(),
+        )
+    }
+
+    pub const fn all() -> Self {
+        Self::new(
+            PermissionsBits::all(),
+            PermissionsBits::all(),
+            PermissionsBits::all(),
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NodeKind {
+    File,
+    Directory,
+    Symlink,
+    Attachment,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum NodeData {
+    File { size: Option<u64> },
+    Directory,
+    Symlink { target: String },
+    Attachment(AttachSpec),
+}
+
+impl NodeData {
+    /// The tag of this node, without its data.
+    pub fn kind(&self) -> NodeKind {
+        match self {
+            NodeData::File { .. } => NodeKind::File,
+            NodeData::Directory => NodeKind::Directory,
+            NodeData::Symlink { .. } => NodeKind::Symlink,
+            NodeData::Attachment(_) => NodeKind::Attachment,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Metadata {
+    pub kind: NodeData,
+    pub perms: Permissions,
+    pub modified: Option<u64>,
+    pub generation: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatChanges {
+    pub perms: Option<Permissions>,
+    pub size: Option<u64>,
+    pub modified: Option<u64>,
+    pub name: Option<String>,
+}
+
+pub type Result<T> = core::result::Result<T, FileSystemError>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// Opaque node identifier. Its meaning belongs entirely to the provider that issued it;
+/// the kernel only stores and compares it.
+pub struct NodeId(pub u64);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DirEntry {
+    pub name: String,
+    pub node: NodeId,
+    pub kind: NodeKind,
+}
+
+pub trait FileSystemProvider: Send + Sync {
+    /// Creates a new instance of the provider from the attachment arguments.
+    ///
+    /// This is an associated function (no `self`): there is no instance yet when the
+    /// kernel needs to create one. `Self: Sized` keeps the trait usable as `dyn`.
+    fn attach(args: &str) -> Result<Self>
+    where
+        Self: Sized;
+
+    /// Returns the root node of the filesystem.
+    fn root(&self) -> Result<NodeId>;
+    /// Searches for the node with the given name in the directory represented by `node`.
+    ///
+    /// Returns the node ID of the found node, or an error if not found.
+    fn walk(&self, node: NodeId, name: &str) -> Result<NodeId>;
+    /// Returns the metadata of the node represented by `node`.
+    fn stat(&self, node: NodeId) -> Result<Metadata>;
+    /// Reads data from the node represented by `node` into the provided buffer `buf`, starting at the given `offset`.
+    ///
+    /// Returns the number of bytes read, or an error if the read operation fails.
+    fn read(&self, node: NodeId, offset: u64, buf: &mut [u8]) -> Result<usize>;
+    /// Reads the directory entries of the directory represented by `node`, starting from the given `cursor` position.
+    ///
+    /// The `out` vector will be filled with the directory entries, and the function returns the new cursor position for subsequent reads, or `None` if there are no more entries.
+    fn read_dir(&self, node: NodeId, cursor: u64, out: &mut Vec<DirEntry>) -> Result<Option<u64>>;
+
+    /// Writes data to the node represented by `node` from the provided buffer `buf`, starting at the given `offset`.
+    ///
+    /// Returns the number of bytes written, or an error if the write operation fails.
+    fn write(&self, _node: NodeId, _offset: u64, _buf: &[u8]) -> Result<usize> {
+        Err(FileSystemError::Unsupported)
+    }
+    /// Creates a new node with the given `name`, `data`, and `perms` in the directory represented by `parent`.
+    ///
+    /// `data` carries what the kind needs: a symlink's target or an attachment's spec.
+    fn create(
+        &self,
+        _parent: NodeId,
+        _name: &str,
+        _data: NodeData,
+        _perms: Permissions,
+    ) -> Result<NodeId> {
+        Err(FileSystemError::Unsupported)
+    }
+    /// Removes the node with the given `name` from the directory represented by `parent`.
+    fn remove(&self, _parent: NodeId, _name: &str) -> Result<()> {
+        Err(FileSystemError::Unsupported)
+    }
+    /// Applies the fields set in `changes` to the node represented by `node`; `None` fields are left untouched.
+    fn set_stat(&self, _node: NodeId, _changes: &StatChanges) -> Result<()> {
+        Err(FileSystemError::Unsupported)
+    }
+}

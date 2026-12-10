@@ -135,7 +135,9 @@ pub fn write(path: &Path, offset: u64, buf: &[u8]) -> Result<usize> {
 pub fn write_all(path: &Path, data: &[u8]) -> Result<()> {
     with_vfs(|vfs| {
         let node = open_or_create(vfs, path)?;
-        vfs.set_stat(node, &StatChanges { size: Some(0), ..no_changes() })?;
+        if vfs.stat(node)?.size().is_some() {
+            vfs.set_stat(node, &StatChanges { size: Some(0), ..Default::default() })?;
+        }
         vfs.write_all(node, 0, data)
     })
 }

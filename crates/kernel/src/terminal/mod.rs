@@ -1,13 +1,13 @@
 use alloc::{borrow::ToOwned, string::String};
 
-use crate::{colored, console, keyboard::Key, print, println};
+use crate::{colored, console, fs::Path, keyboard::Key, print, println};
 
 mod shell;
 
 pub struct Terminal {
     buffer: String,
     should_exit: bool,
-    current_dir: String,
+    current_dir: Path,
 }
 
 impl Terminal {
@@ -15,7 +15,7 @@ impl Terminal {
         Self {
             buffer: String::new(),
             should_exit: false,
-            current_dir: String::from("/"),
+            current_dir: Path::root(),
         }
     }
 
@@ -41,11 +41,11 @@ impl Terminal {
         self.should_exit = true;
     }
 
-    pub fn set_current_dir(&mut self, dir: String) {
+    pub fn set_current_dir(&mut self, dir: Path) {
         self.current_dir = dir;
     }
 
-    pub fn get_current_dir(&self) -> &str {
+    pub fn get_current_dir(&self) -> &Path {
         &self.current_dir
     }
 

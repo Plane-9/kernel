@@ -1,154 +1,175 @@
-use alloc::{string::String, vec, vec::Vec};
-use plane9_fs::NodeData;
+// SPDX-License-Identifier: MPL-2.0
 
+use core::fmt::Write;
+
+use super::{
+    Shell,
+    io::{self, Io, Status, fail},
+};
 use crate::{
     colored, console,
-    fs::{self, FileSystemError, NodeKind, PathExt},
-    print, println,
-    shell::Shell,
+    fs::{self, File, FileSystemError, NodeKind, PathExt},
 };
 
-pub fn exec(shell: &mut Shell, command: String) {
-    for command in command
-        .lines()
-        .flat_map(|line| line.split("&&"))
-        .filter(|cmd| !cmd.is_empty())
-    {
-        let parts = command.split_whitespace().collect::<Vec<&str>>();
+pub type Command = fn(&mut Shell, &mut Io, &[&str]) -> Status;
 
-        let command = match parts.first() {
-            Some(cmd) => *cmd,
-            None => return, // No command entered
-        };
+const COMMANDS: &[(&str, Command)] = &[
+    ("cat", cat),
+    ("cd", cd),
+    ("clear", clear),
+    ("echo", echo),
+    ("exit", exit),
+    ("help", help),
+    ("ls", ls),
+    ("mkdir", mkdir),
+    ("pwd", pwd),
+    ("rm", rm),
+    ("touch", touch),
+];
 
-        let args = &parts[1..];
+pub fn find(name: &str) -> Option<Command> {
+    COMMANDS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|&(_, command)| command)
+}
 
-        match command {
-            "exit" => shell.exit(),
-            "help" => println!("This is plane9, a file oriented operational system."),
-            "clear" => console::clear(),
-            "ls" => {
-                let path = shell
-                    .current_dir()
-                    .join(args.first().copied().unwrap_or("."));
-                match fs::read_dir(&path) {
-                    Ok(entries) => {
-                        for entry in &entries {
-                            match entry.kind {
-                                NodeKind::Directory | NodeKind::Attachment => {
-                                    print!("{}  ", colored!(34, entry.name))
-                                }
-                                _ => print!("{}  ", entry.name),
-                            }
-                        }
-                        if !entries.is_empty() {
-                            println!();
-                        }
-                    }
-                    Err(err) => println!("ls: {}: {}", path, err),
-                }
+fn exit(shell: &mut Shell, _io: &mut Io, _args: &[&str]) -> Status {
+    shell.exit();
+    Ok(())
+}
+
+fn help(_shell: &mut Shell, io: &mut Io, _args: &[&str]) -> Status {
+    writeln!(
+        io.stdout,
+        "This is plane9, a file oriented operating system."
+    )?;
+    write!(io.stdout, "Commands:")?;
+    for (name, _) in COMMANDS {
+        write!(io.stdout, " {name}")?;
+    }
+    writeln!(io.stdout)?;
+    Ok(())
+}
+
+fn clear(_shell: &mut Shell, _io: &mut Io, _args: &[&str]) -> Status {
+    console::clear();
+    Ok(())
+}
+
+fn pwd(shell: &mut Shell, io: &mut Io, _args: &[&str]) -> Status {
+    writeln!(io.stdout, "{}", shell.current_dir())?;
+    Ok(())
+}
+
+fn echo(_shell: &mut Shell, io: &mut Io, args: &[&str]) -> Status {
+    writeln!(io.stdout, "{}", args.join(" "))?;
+    Ok(())
+}
+
+fn cd(shell: &mut Shell, io: &mut Io, args: &[&str]) -> Status {
+    let target = match args {
+        [] => shell.current_dir().join("/"),
+        [dir] => shell.current_dir().join(dir),
+        _ => fail!(io, "usage: cd [directory]"),
+    };
+    match fs::locate(&target) {
+        Ok(located) if located.path.is_dir() => shell.set_current_dir(located.path),
+        Ok(_) => fail!(io, "cd: {}: {}", target, FileSystemError::NotADirectory),
+        Err(err) => fail!(io, "cd: {}: {}", target, err),
+    }
+    Ok(())
+}
+
+fn ls(shell: &mut Shell, io: &mut Io, args: &[&str]) -> Status {
+    let path = match args {
+        [] => shell.current_dir().clone(),
+        [dir] => shell.current_dir().join(dir),
+        _ => fail!(io, "usage: ls [directory]"),
+    };
+    let entries = match fs::read_dir(&path) {
+        Ok(entries) => entries,
+        Err(err) => fail!(io, "ls: {}: {}", path, err),
+    };
+
+    // Files get one name per line, so other programs can read them.
+    if !io::is_terminal(&io.stdout) {
+        for entry in &entries {
+            writeln!(io.stdout, "{}", entry.name)?;
+        }
+        return Ok(());
+    }
+    for entry in &entries {
+        match entry.kind {
+            NodeKind::Directory | NodeKind::Attachment => {
+                write!(io.stdout, "{}  ", colored!(34, entry.name))?
             }
-            "mkdir" => {
-                if args.len() != 1 {
-                    println!("Missing directory name.");
-                    println!("Usage: mkdir <directory_name>");
-                    return;
-                }
-
-                let path = shell.current_dir().join(args[0]);
-                if let Err(err) = fs::create_dir(&path) {
-                    println!("mkdir: {}: {}", path, err);
-                }
-            }
-            "cd" => {
-                let target = shell
-                    .current_dir()
-                    .join(args.first().copied().unwrap_or("/"));
-
-                match fs::locate(&target) {
-                    Ok(located) if located.path.is_dir() => shell.set_current_dir(located.path),
-                    Ok(_) => println!("cd: {}: {}", target, FileSystemError::NotADirectory),
-                    Err(err) => println!("cd: {}: {}", target, err),
-                }
-            }
-            "pwd" => println!("{}", shell.current_dir()),
-            "cat" => {
-                if args.len() != 1 {
-                    println!("Missing file name.");
-                    println!("Usage: cat <file_name>");
-                    return;
-                }
-
-                let path = shell.current_dir().join(args[0]);
-                let stat = match path.stat() {
-                    Ok(stat) => stat,
-                    Err(err) => {
-                        println!("cat: {}: {}", path, err);
-                        return;
-                    }
-                };
-
-                let size = match stat.kind {
-                    NodeData::File { size } => size.unwrap_or(0),
-                    _ => {
-                        println!("cat: {}: not a file", path);
-                        return;
-                    }
-                };
-
-                let mut buf = vec![0u8; size as usize];
-                let read = match fs::read(&path, 0, &mut buf) {
-                    Ok(read) => read,
-                    Err(err) => {
-                        println!("cat: {}: {}", path, err);
-                        return;
-                    }
-                };
-
-                if read > 0 {
-                    match core::str::from_utf8(&buf[..read]) {
-                        Ok(text) => println!("{}", text),
-                        Err(_) => println!("cat: {}: invalid UTF-8 data", path),
-                    }
-                }
-            }
-            "touch" => {
-                if args.len() != 1 {
-                    println!("Missing file name.");
-                    println!("Usage: touch <file_name>");
-                    return;
-                }
-
-                let path = shell.current_dir().join(args[0]);
-                if let Err(err) = fs::write_all(&path, &[]) {
-                    println!("touch: {}: {}", path, err);
-                }
-            }
-            "echo" => {
-                let text = args.join(" ");
-                match text.split_once(">") {
-                    None => println!("{}", text),
-                    Some((content, file)) => {
-                        let path = shell.current_dir().join(file.trim());
-                        if let Err(err) = fs::write_all(&path, content.trim().as_bytes()) {
-                            println!("echo: {}: {}", path, err);
-                        }
-                    }
-                }
-            }
-            "rm" => {
-                if args.len() != 1 {
-                    println!("Missing file or directory name.");
-                    println!("Usage: rm <file_or_directory_name>");
-                    return;
-                }
-
-                let path = shell.current_dir().join(args[0]);
-                if let Err(err) = fs::remove(&path) {
-                    println!("rm: {}: {}", path, err);
-                }
-            }
-            c => println!("Command not found: {}", c),
+            _ => write!(io.stdout, "{}  ", entry.name)?,
         }
     }
+    if !entries.is_empty() {
+        writeln!(io.stdout)?;
+    }
+    Ok(())
+}
+
+/// With no files, copies stdin to stdout until end of file (Ctrl+D on the console).
+fn cat(shell: &mut Shell, io: &mut Io, args: &[&str]) -> Status {
+    if args.is_empty() {
+        return match io::copy(&mut io.stdin, &mut io.stdout) {
+            Ok(_) => Ok(()),
+            Err(err) => fail!(io, "cat: {}", err),
+        };
+    }
+
+    let mut status = Ok(());
+    for arg in args {
+        let path = shell.current_dir().join(arg);
+        let copied = File::open(&path).and_then(|mut file| io::copy(&mut file, &mut io.stdout));
+        if let Err(err) = copied {
+            status = Err(io.report(format_args!("cat: {}: {}", path, err)));
+        }
+    }
+    status
+}
+
+fn mkdir(shell: &mut Shell, io: &mut Io, args: &[&str]) -> Status {
+    for_each_path(shell, io, args, "mkdir", |path| {
+        fs::create_dir(path).map(|_| ())
+    })
+}
+
+fn touch(shell: &mut Shell, io: &mut Io, args: &[&str]) -> Status {
+    for_each_path(shell, io, args, "touch", |path| {
+        if path.exists() {
+            Ok(())
+        } else {
+            fs::create_file(path).map(|_| ())
+        }
+    })
+}
+
+fn rm(shell: &mut Shell, io: &mut Io, args: &[&str]) -> Status {
+    for_each_path(shell, io, args, "rm", fs::remove)
+}
+
+/// Runs `action` on every argument, reporting each failure and carrying on.
+fn for_each_path(
+    shell: &mut Shell,
+    io: &mut Io,
+    args: &[&str],
+    name: &str,
+    action: impl Fn(&fs::Path) -> fs::Result<()>,
+) -> Status {
+    if args.is_empty() {
+        fail!(io, "usage: {} <path>...", name);
+    }
+    let mut status = Ok(());
+    for arg in args {
+        let path = shell.current_dir().join(arg);
+        if let Err(err) = action(&path) {
+            status = Err(io.report(format_args!("{}: {}: {}", name, path, err)));
+        }
+    }
+    status
 }

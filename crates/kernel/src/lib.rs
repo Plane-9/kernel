@@ -90,7 +90,7 @@ pub fn main(boot_info: &'static mut BootInfo) {
         "This is a terminal, or kind of, because it does not have any input handling! So cool, isn't it, right! Don't be afraid of this long message, because it will, hopefully, wrap around to the next line."
     );
 
-    shell::Shell::new().run();
+    shell::Shell::new().expect("Failed to create shell").run();
 }
 
 pub fn panic_handler(info: &core::panic::PanicInfo) -> ! {

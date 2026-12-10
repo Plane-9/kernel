@@ -1,6 +1,6 @@
 # Plane9
 
-## O que é?
+## What is it?
 It's an operating system based on plan9, that focus heavily in a based file os. Besides being based in Plan9, it is not for research, it's for daily driven usage.
 
 ## QEMU + Rustup

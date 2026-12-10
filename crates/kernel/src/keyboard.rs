@@ -206,6 +206,9 @@ impl Keyboard {
             if let Some(key) = key {
                 return Ok(key);
             }
+
+            // Prevent busy waiting by halting the CPU until the next interrupt. This is more efficient than spinning in a loop.
+            x86_64::instructions::interrupts::enable_and_hlt();
         }
     }
 

@@ -15,16 +15,12 @@ mod interrupts;
 mod keyboard;
 mod memory;
 mod serial;
+mod terminal;
 
-use core::sync::atomic::{AtomicI16, Ordering};
-
-use alloc::{boxed::Box, string::String, vec};
 use bootloader_api::BootInfo;
 use x86_64::VirtAddr;
 
-use crate::{
-    framebuffer::{FontSize, FramebufferWriter}, keyboard::{Key, Keyboard},
-};
+use crate::framebuffer::{FontSize, FramebufferWriter};
 
 pub fn halt_loop() -> ! {
     loop {
@@ -39,44 +35,7 @@ pub fn handle_command(command: &str) {
     match command.trim() {
         "help" => println!("Ninguem vem te ajudar, desista dos seus sonhso e morra!!"),
         "clear" => console::clear(),
-        c => println!("Command not found: {}", c)
-    }
-}
-
-pub fn shell() {
-    let mut input_buffer: String = String::from("");
-    loop {
-        print!("{}", colored!(31, " > "));
-        loop {
-            let key = match Keyboard::wait_for_key() {
-                Ok(key) => key,
-                Err(error) => {
-                    serial_println!("Keyboard input error: {:?}", error);
-                    continue;
-                }
-            };
-            
-            match key {
-                Key::Enter => {
-                    print!("\n");
-                    handle_command(&input_buffer[..]);
-                    input_buffer.clear();
-                    break;
-                }
-                Key::Backspace => {
-                    // println!("You pressed Backspace!");
-                    if input_buffer.len() > 0 {
-                        console::backspace();
-                    }
-                    input_buffer.pop();
-                }
-                k if k.is_printable() => {
-                    input_buffer.push(k.as_char().unwrap());
-                    print!("{}", k);
-                }
-                _ => {}
-            }
-        }
+        c => println!("Command not found: {}", c),
     }
 }
 
@@ -129,16 +88,12 @@ pub fn main(boot_info: &'static mut BootInfo) {
     // Print some messages to the terminal to demonstrate that it works
     // This is not the STD println! macro, but a custom implementation that writes to the terminal we just initialized
     println!("Hello from the kernel!, {}", colored!(31, "red text"));
-    serial_println!(
-        "first line complete: cursor={:?}, char={:?}",
-        console::cursor_position(),
-        console::get_char(0, 0)
-    );
     println!(
         "This is a terminal, or kind of, because it does not have any input handling! So cool, isn't it, right! Don't be afraid of this long message, because it will, hopefully, wrap around to the next line."
     );
 
-    shell();
+    let mut terminal = terminal::Terminal::new();
+    terminal.open();
 }
 
 pub fn panic_handler(info: &core::panic::PanicInfo) -> ! {

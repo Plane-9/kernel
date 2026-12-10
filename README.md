@@ -1,1 +1,42 @@
 # Plane9
+
+## O que é?
+It's an operating system based on plan9, that focus heavily in a based file os. Besides being based in Plan9, it is not for research, it's for daily driven usage.
+
+## QEMU + Rustup
+
+### NixOS
+#### Direnv
+This build offer support to NixOS users, if you are one and uses [direnv](https://wiki.nixos.org/wiki/Direnv), you can easily paste this commands:
+```
+echo 'use flake' > .envrc
+direnv allow
+```
+
+### Debian
+Install qemu and rustup:
+```
+sudo apt update && sudo apt install -y rustup qemu-system-x86
+```
+
+### Fedora
+Install qemu and rustup:
+```
+sudo dnf upgrade -y
+sudo dnf install -y rustup qemu-system-x86
+```
+
+### Arch
+Install qemu and rustup:
+```
+sudo pacman -Syu --needed rustup qemu-system-x86
+```
+
+
+## Rust-nightly + Toolchain
+To do the croos compilations, it's needed to inform the architecture to which it will be compiled. Rust has the cross compialtion, built-in, so you only need to add the toolchain(Nix users are omisse to this step).
+```
+rustup toolchain install nightly
+rustup component add llvm-tools-preview --toolchain nightly
+rustup target add x86_64-unknown-none --toolchain nightly
+```

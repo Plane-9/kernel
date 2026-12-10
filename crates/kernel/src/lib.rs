@@ -6,19 +6,26 @@
 
 extern crate alloc;
 
+mod allocator;
 mod console;
+mod drivers;
 mod framebuffer;
 mod gdt;
 mod interrupts;
+mod keyboard;
 mod memory;
 mod serial;
-mod allocator;
+
+use core::sync::atomic::{AtomicI16, Ordering};
 
 use alloc::{boxed::Box, string::String, vec};
 use bootloader_api::BootInfo;
 use x86_64::VirtAddr;
 
-use crate::framebuffer::{FontSize, FramebufferWriter};
+use crate::{
+    framebuffer::{FontSize, FramebufferWriter},
+    keyboard::Keyboard,
+};
 
 pub fn halt_loop() -> ! {
     loop {
@@ -51,20 +58,26 @@ pub fn main(boot_info: &'static mut BootInfo) {
     console::init(terminal); // Initialize the global terminal for use in the kernel
 
     let Some(physical_memory_offset) = boot_info.physical_memory_offset.as_ref().copied() else {
-        println!("{}", colored!(31, "[ERROR] Physical memory offset not provided by bootloader!"));
+        println!(
+            "{}",
+            colored!(
+                31,
+                "[ERROR] Physical memory offset not provided by bootloader!"
+            )
+        );
         return;
     };
 
     let phys_mem_offset = VirtAddr::new(physical_memory_offset);
     let mut mapper = unsafe { memory::init(phys_mem_offset) };
-    let mut frame_allocator = unsafe {
-        memory::BootInfoFrameAllocator::init(&boot_info.memory_regions)
-    };
+    let mut frame_allocator =
+        unsafe { memory::BootInfoFrameAllocator::init(&boot_info.memory_regions) };
 
-    allocator::init_heap(&mut mapper, &mut frame_allocator)
-        .expect("heap initialization failed");
+    allocator::init_heap(&mut mapper, &mut frame_allocator).expect("heap initialization failed");
 
-    interrupts::enable(); // Enable interrupts **after** the IDT and PIC are set up
+    drivers::init(); // Program the PIT tick rate before any IRQ can fire
+
+    interrupts::enable(); // Enable interrupts **after** the IDT, PIC and drivers are set up
 
     // Print some messages to the terminal to demonstrate that it works
     // This is not the STD println! macro, but a custom implementation that writes to the terminal we just initialized
@@ -73,14 +86,16 @@ pub fn main(boot_info: &'static mut BootInfo) {
         "This is a terminal, or kind of, because it does not have any input handling! So cool, isn't it, right! Don't be afraid of this long message, because it will, hopefully, wrap around to the next line."
     );
 
-    let a = Box::new(42);
-    println!("Boxed value: {}", a);
-
-    let values = vec![1, 2, 3, 4, 5];
-    println!("Vector values: {:?}", values);
-
-    let string = String::from("Hello, world!");
-    println!("String: {}", string);
+    loop {
+        let key = match Keyboard::wait_for_key() {
+            Ok(key) => key,
+            Err(error) => {
+                serial_println!("Keyboard input error: {:?}", error);
+                continue;
+            }
+        };
+        println!("Key pressed: {}", key);
+    }
 }
 
 pub fn panic_handler(info: &core::panic::PanicInfo) -> ! {

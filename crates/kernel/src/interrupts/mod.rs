@@ -4,7 +4,7 @@
 //!
 //! - [`idt`]: builds and loads the Interrupt Descriptor Table.
 //! - [`exceptions`]: CPU exception handlers (vectors 0..32).
-//! - [`irq`]: hardware interrupt handlers (timer, keyboard, ...).
+//! - [`irq`]: hardware IRQ lines and their IDT wiring (handlers live in `drivers`).
 //! - [`pic`]: the legacy 8259 PIC.
 //!
 //! The rest of the interrupt code reaches the interrupt controller only
@@ -23,6 +23,16 @@ mod pic;
 
 /// The active interrupt controller.
 use self::pic as controller;
+
+pub(crate) use self::irq::Irq;
+
+/// Acknowledges `irq` at the active interrupt controller.
+///
+/// Every IRQ handler must call this once it is done, or the controller will
+/// not deliver that IRQ (or lower-priority ones) again.
+pub(crate) fn end_of_interrupt(irq: Irq) {
+    controller::end_of_interrupt(irq);
+}
 
 /// Loads the IDT and initializes the interrupt controller.
 ///

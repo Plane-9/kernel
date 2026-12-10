@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Hardware interrupt (IRQ) handlers.
-
-mod keyboard;
-mod timer;
+//! Hardware interrupt (IRQ) lines and their IDT wiring.
+//!
+//! The handlers themselves live in [`crate::drivers`].
 
 use x86_64::structures::idt::InterruptDescriptorTable;
+
+use crate::drivers::{pit, ps2_keyboard};
 
 /// First IDT vector used for hardware IRQs; vectors below it are CPU exceptions.
 pub const IRQ_BASE: u8 = 32;
@@ -26,6 +27,6 @@ impl Irq {
 }
 
 pub(super) fn register_handlers(idt: &mut InterruptDescriptorTable) {
-    idt[Irq::Timer.vector()].set_handler_fn(timer::handler);
-    idt[Irq::Keyboard.vector()].set_handler_fn(keyboard::handler);
+    idt[Irq::Timer.vector()].set_handler_fn(pit::handler);
+    idt[Irq::Keyboard.vector()].set_handler_fn(ps2_keyboard::handler);
 }

@@ -9,9 +9,18 @@ use alloc::{
 };
 use plane9_fs::{Namespace, Path};
 use spin::Mutex;
-use x86_64::instructions::interrupts::{self, without_interrupts};
+use x86_64::{
+    instructions::interrupts::{self, without_interrupts},
+    registers::control::{Cr3, Cr3Flags},
+};
 
-use crate::{arch::gdt, fs::File, task::switch::switch, time};
+use crate::{
+    arch::gdt,
+    fs::File,
+    memory::{self, space::AddressSpace},
+    task::switch::switch,
+    time,
+};
 
 mod sleep;
 mod switch;
@@ -146,6 +155,7 @@ pub struct Task {
     res: Resources,
     /// Set by `kill`; the task exits at its next voluntary switch.
     killed: bool,
+    space: Option<Arc<AddressSpace>>,
 }
 
 /// A snapshot of a task, for `/proc`.
@@ -180,6 +190,7 @@ impl Scheduler {
                 name: String::from("kernel"),
                 res: Resources::new(),
                 killed: false,
+                space: None,
             }),
         );
         Self {
@@ -204,6 +215,13 @@ impl Scheduler {
         next_task.state = State::Running;
         if let Some(top) = next_task.stack_top {
             gdt::set_kernel_stack(top);
+        }
+        let pml4 = next_task
+            .space
+            .as_ref()
+            .map_or_else(memory::kernel_pml4, |s| s.pml4());
+        if Cr3::read().0 != pml4 {
+            unsafe { Cr3::write(pml4, Cr3Flags::empty()) };
         }
         self.slice_start = time::ticks();
         Some((old, next_task.rsp))
@@ -287,7 +305,7 @@ pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> u64 {
 pub fn spawn_with(name: &str, share: Share, f: impl FnOnce() + Send + 'static) -> u64 {
     // Copied outside the scheduler lock, which is never taken while holding a resource's.
     let res = resources().fork(share);
-    spawn_task(name, res, f)
+    spawn_task(name, res, None, f)
 }
 
 /// Like `spawn`, with `fds` as the child's open files instead of a copy of the parent's.
@@ -298,10 +316,15 @@ pub fn spawn_with_fds(name: &str, fds: FdTable, f: impl FnOnce() + Send + 'stati
         ns: fork(&parent.ns, false),
         cwd: fork(&parent.cwd, false),
     };
-    spawn_task(name, res, f)
+    spawn_task(name, res, None, f)
 }
 
-fn spawn_task(name: &str, res: Resources, f: impl FnOnce() + Send + 'static) -> u64 {
+fn spawn_task(
+    name: &str,
+    res: Resources,
+    space: Option<Arc<AddressSpace>>,
+    f: impl FnOnce() + Send + 'static,
+) -> u64 {
     let parent = current();
     let (stack, top, rsp) = new_stack();
     let task = Box::new(Task {
@@ -314,6 +337,7 @@ fn spawn_task(name: &str, res: Resources, f: impl FnOnce() + Send + 'static) -> 
         name: String::from(name),
         res,
         killed: false,
+        space,
     });
     without_interrupts(|| {
         let mut guard = SCHEDULER.lock();
@@ -325,6 +349,10 @@ fn spawn_task(name: &str, res: Resources, f: impl FnOnce() + Send + 'static) -> 
         s.ready.reserve(s.tasks.len());
         id
     })
+}
+
+pub fn spawn_user(name: &str, space: Arc<AddressSpace>, f: impl FnOnce() + Send + 'static) -> u64 {
+    spawn_task(name, resources().fork(Share::default()), Some(space), f)
 }
 
 fn schedule(state: State) {

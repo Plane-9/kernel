@@ -2,10 +2,23 @@
 
 //! CPU exception handlers.
 
+use x86_64::PrivilegeLevel;
 use x86_64::registers::control::Cr2;
 use x86_64::structures::idt::{InterruptDescriptorTable, InterruptStackFrame, PageFaultErrorCode};
 
+use crate::task;
 use crate::{arch::gdt, serial_println};
+
+fn kill_if_user(frame: &InterruptStackFrame, what: &str) {
+    if frame.code_segment.rpl() == PrivilegeLevel::Ring3 {
+        serial_println!(
+            "task {}: {what} at {:?}",
+            task::current(),
+            frame.instruction_pointer
+        );
+        task::exit_with(-1);
+    }
+}
 
 pub(super) fn register_handlers(idt: &mut InterruptDescriptorTable) {
     idt.divide_error.set_handler_fn(divide_error_handler);
@@ -49,6 +62,7 @@ pub(super) fn register_handlers(idt: &mut InterruptDescriptorTable) {
 }
 
 extern "x86-interrupt" fn divide_error_handler(stack_frame: InterruptStackFrame) {
+    kill_if_user(&stack_frame, "#DE");
     panic!("EXCEPTION: DIVIDE ERROR (#DE)\n{:#?}", stack_frame);
 }
 
@@ -74,6 +88,7 @@ extern "x86-interrupt" fn bound_range_exceeded_handler(stack_frame: InterruptSta
 }
 
 extern "x86-interrupt" fn invalid_opcode_handler(stack_frame: InterruptStackFrame) {
+    kill_if_user(&stack_frame, "#UD");
     panic!("EXCEPTION: INVALID OPCODE (#UD)\n{:#?}", stack_frame);
 }
 
@@ -112,6 +127,7 @@ extern "x86-interrupt" fn stack_segment_fault_handler(
     stack_frame: InterruptStackFrame,
     error_code: u64,
 ) {
+    kill_if_user(&stack_frame, "#SS");
     panic!(
         "EXCEPTION: STACK SEGMENT FAULT (#SS), error code {:#x}\n{:#?}",
         error_code, stack_frame
@@ -122,6 +138,7 @@ extern "x86-interrupt" fn general_protection_fault_handler(
     stack_frame: InterruptStackFrame,
     error_code: u64,
 ) {
+    kill_if_user(&stack_frame, "#GP");
     // A non-zero error code is the segment selector that caused the fault
     // (bits 3..16 = index, bit 1 = IDT, bit 2 = LDT, bit 0 = external).
     panic!(
@@ -134,6 +151,7 @@ extern "x86-interrupt" fn page_fault_handler(
     stack_frame: InterruptStackFrame,
     error_code: PageFaultErrorCode,
 ) {
+    kill_if_user(&stack_frame, "#PF");
     panic!(
         "EXCEPTION: PAGE FAULT (#PF)\nAccessed address: {:?}\nError code: {:?}\n{:#?}",
         Cr2::read(),
@@ -143,6 +161,7 @@ extern "x86-interrupt" fn page_fault_handler(
 }
 
 extern "x86-interrupt" fn x87_floating_point_handler(stack_frame: InterruptStackFrame) {
+    kill_if_user(&stack_frame, "#MF");
     panic!("EXCEPTION: x87 FLOATING POINT (#MF)\n{:#?}", stack_frame);
 }
 
@@ -150,6 +169,7 @@ extern "x86-interrupt" fn alignment_check_handler(
     stack_frame: InterruptStackFrame,
     error_code: u64,
 ) {
+    kill_if_user(&stack_frame, "#AC");
     panic!(
         "EXCEPTION: ALIGNMENT CHECK (#AC), error code {:#x}\n{:#?}",
         error_code, stack_frame
@@ -161,6 +181,7 @@ extern "x86-interrupt" fn machine_check_handler(stack_frame: InterruptStackFrame
 }
 
 extern "x86-interrupt" fn simd_floating_point_handler(stack_frame: InterruptStackFrame) {
+    kill_if_user(&stack_frame, "#MX");
     panic!("EXCEPTION: SIMD FLOATING POINT (#XM)\n{:#?}", stack_frame);
 }
 

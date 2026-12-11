@@ -53,12 +53,17 @@ lazy_static! {
         let data_selector = gdt.append(Descriptor::kernel_data_segment());
         // SAFETY: TSS is a static, valid for as long as the GDT.
         let tss_selector = gdt.append(unsafe { Descriptor::tss_segment_unchecked(TSS.0.get()) });
+
+        let user_data_selector = gdt.append(Descriptor::user_data_segment());
+        let user_code_selector = gdt.append(Descriptor::user_code_segment());
         (
             gdt,
             Selectors {
                 code_selector,
                 data_selector,
                 tss_selector,
+                user_data_selector,
+                user_code_selector,
             },
         )
     };
@@ -68,6 +73,8 @@ struct Selectors {
     code_selector: SegmentSelector,
     data_selector: SegmentSelector,
     tss_selector: SegmentSelector,
+    user_data_selector: SegmentSelector,
+    user_code_selector: SegmentSelector,
 }
 
 pub fn init() {
@@ -83,4 +90,8 @@ pub fn init() {
         ES::set_reg(GDT.1.data_selector);
         load_tss(GDT.1.tss_selector);
     }
+}
+
+pub fn user_selectors() -> (SegmentSelector, SegmentSelector) {
+    (GDT.1.user_code_selector, GDT.1.user_data_selector)
 }

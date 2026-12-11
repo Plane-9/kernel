@@ -1,8 +1,10 @@
 pub mod heap;
+pub mod space;
 
 use bootloader_api::info::{MemoryRegion, MemoryRegionKind, MemoryRegions};
 use x86_64::{
     PhysAddr, VirtAddr,
+    instructions::interrupts::without_interrupts,
     registers::control::Cr3,
     structures::paging::{
         FrameAllocator, OffsetPageTable, PageSize, PageTable, PhysFrame, Size4KiB,
@@ -83,5 +85,35 @@ unsafe impl FrameAllocator<Size4KiB> for BootInfoFrameAllocator {
         }
 
         None
+    }
+}
+
+pub struct Memory {
+    pub frames: BootInfoFrameAllocator,
+    pub offset: VirtAddr,
+    pub kernel_pml4: PhysFrame,
+}
+
+static MEMORY: spin::Mutex<Option<Memory>> = spin::Mutex::new(None);
+
+static KERNEL_PML4: spin::Once<PhysFrame> = spin::Once::new();
+
+pub fn init_memory(mem: Memory) {
+    KERNEL_PML4.call_once(|| mem.kernel_pml4);
+    *MEMORY.lock() = Some(mem);
+}
+
+/// The page tables kernel-only tasks run in.
+pub fn kernel_pml4() -> PhysFrame {
+    *KERNEL_PML4.get().expect("memory not initialized")
+}
+
+pub fn with<R>(f: impl FnOnce(&mut Memory) -> R) -> R {
+    without_interrupts(|| f(MEMORY.lock().as_mut().expect("memory not initialized")))
+}
+
+impl Memory {
+    pub fn phys_to_virt(&self, frame: PhysFrame<Size4KiB>) -> VirtAddr {
+        self.offset + frame.start_address().as_u64()
     }
 }

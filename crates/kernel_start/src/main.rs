@@ -8,6 +8,8 @@ use bootloader_api::{BootInfo, BootloaderConfig, config::Mapping, entry_point};
 const CONFIG: BootloaderConfig = {
     let mut config = BootloaderConfig::new_default();
     config.mappings.physical_memory = Some(Mapping::Dynamic);
+    // Keeps the lower half free for user address spaces.
+    config.mappings.dynamic_range_start = Some(0xffff_8000_0000_0000);
 
     config
 };

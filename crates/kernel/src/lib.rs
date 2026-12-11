@@ -14,11 +14,13 @@ mod input;
 mod memory;
 mod rng;
 mod shell;
+mod syscall;
 mod task;
 mod time;
+mod user_test;
 
 use bootloader_api::BootInfo;
-use x86_64::VirtAddr;
+use x86_64::{VirtAddr, registers::control::Cr3};
 
 use crate::{
     arch::{gdt, interrupts},
@@ -60,6 +62,12 @@ pub fn main(boot_info: &'static mut BootInfo) {
     memory::heap::init_heap(&mut mapper, &mut frame_allocator).expect("heap initialization failed");
     serial_println!("heap initialized");
 
+    memory::init_memory(memory::Memory {
+        frames: frame_allocator,
+        offset: phys_mem_offset,
+        kernel_pml4: Cr3::read().0,
+    });
+
     fs::init().expect("VFS initialization failed");
     serial_println!("vfs initialized: ramfs at /");
 
@@ -98,6 +106,8 @@ pub fn main(boot_info: &'static mut BootInfo) {
 
     fs::providers::proc::init().expect("procfs initialization failed");
     serial_println!("procfs initialized: /proc");
+
+    user_test::spawn_all();
 
     task::spawn("init", || {
         let fds = task::fds();

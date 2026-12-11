@@ -13,7 +13,10 @@ impl Device for Time {
     /// Reads like a file holding `ticks ticks_per_second\n`; past its end is EOF.
     fn read(&self, offset: u64, buf: &mut [u8]) -> Result<usize> {
         let now = format!("{} {}\n", ticks(), TICKS_PER_SECOND);
-        let Some(rest) = usize::try_from(offset).ok().and_then(|o| now.as_bytes().get(o..)) else {
+        let Some(rest) = usize::try_from(offset)
+            .ok()
+            .and_then(|o| now.as_bytes().get(o..))
+        else {
             return Ok(0);
         };
         let n = buf.len().min(rest.len());

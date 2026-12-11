@@ -20,7 +20,9 @@ pub struct RamFsProvider {
 impl FileSystemProvider for RamFsProvider {
     /// `args` is not used: every attachment spec with a distinct `args` gets its own, empty tree.
     fn attach(_args: &str) -> Result<Self> {
-        Ok(Self { inner: spin::Mutex::new(RamFs::new()) })
+        Ok(Self {
+            inner: spin::Mutex::new(RamFs::new()),
+        })
     }
 
     fn root(&self) -> Result<NodeId> {
@@ -47,7 +49,13 @@ impl FileSystemProvider for RamFsProvider {
         self.inner.lock().write(node, offset, buf)
     }
 
-    fn create(&self, parent: NodeId, name: &str, data: NodeData, perms: Permissions) -> Result<NodeId> {
+    fn create(
+        &self,
+        parent: NodeId,
+        name: &str,
+        data: NodeData,
+        perms: Permissions,
+    ) -> Result<NodeId> {
         self.inner.lock().create(parent, name, data, perms)
     }
 
@@ -103,7 +111,8 @@ fn validate_name(name: &str) -> Result<()> {
 /// Grows `data` with zeros to `len` bytes, reporting allocation failure instead of panicking.
 fn grow(data: &mut Vec<u8>, len: usize) -> Result<()> {
     if len > data.len() {
-        data.try_reserve(len - data.len()).map_err(|_| FileSystemError::NoSpace)?;
+        data.try_reserve(len - data.len())
+            .map_err(|_| FileSystemError::NoSpace)?;
         data.resize(len, 0);
     }
     Ok(())
@@ -127,7 +136,10 @@ impl RamFs {
                 content: Content::Directory(BTreeMap::new()),
             },
         );
-        Self { nodes, next_node_id: Self::ROOT.0 + 1 }
+        Self {
+            nodes,
+            next_node_id: Self::ROOT.0 + 1,
+        }
     }
 
     fn node(&self, id: NodeId) -> Result<&FsNode> {
@@ -153,18 +165,30 @@ impl RamFs {
     }
 
     fn walk(&self, dir: NodeId, name: &str) -> Result<NodeId> {
-        self.children(dir)?.get(name).copied().ok_or(FileSystemError::NotFound)
+        self.children(dir)?
+            .get(name)
+            .copied()
+            .ok_or(FileSystemError::NotFound)
     }
 
     fn stat(&self, id: NodeId) -> Result<Metadata> {
         let node = self.node(id)?;
         let kind = match &node.content {
             Content::Directory(_) => NodeData::Directory,
-            Content::File(data) => NodeData::File { size: Some(data.len() as u64) },
-            Content::Symlink(target) => NodeData::Symlink { target: target.clone() },
+            Content::File(data) => NodeData::File {
+                size: Some(data.len() as u64),
+            },
+            Content::Symlink(target) => NodeData::Symlink {
+                target: target.clone(),
+            },
             Content::Attachment(spec) => NodeData::Attachment(spec.clone()),
         };
-        Ok(Metadata { kind, perms: node.perms, modified: node.modified, generation: 0 })
+        Ok(Metadata {
+            kind,
+            perms: node.perms,
+            modified: node.modified,
+            generation: 0,
+        })
     }
 
     fn read(&self, id: NodeId, offset: u64, buf: &mut [u8]) -> Result<usize> {
@@ -184,7 +208,11 @@ impl RamFs {
     fn read_dir(&self, dir: NodeId, cursor: u64, out: &mut Vec<DirEntry>) -> Result<Option<u64>> {
         let children = self.children(dir)?;
         for (name, &node) in children.iter().skip(cursor as usize) {
-            out.push(DirEntry { name: name.clone(), node, kind: self.node(node)?.kind() });
+            out.push(DirEntry {
+                name: name.clone(),
+                node,
+                kind: self.node(node)?.kind(),
+            });
         }
         Ok(None)
     }
@@ -195,13 +223,21 @@ impl RamFs {
             return Err(FileSystemError::IsADirectory);
         };
         let start = to_len(offset)?;
-        let end = start.checked_add(buf.len()).ok_or(FileSystemError::NoSpace)?;
+        let end = start
+            .checked_add(buf.len())
+            .ok_or(FileSystemError::NoSpace)?;
         grow(data, end)?;
         data[start..end].copy_from_slice(buf);
         Ok(buf.len())
     }
 
-    fn create(&mut self, parent: NodeId, name: &str, data: NodeData, perms: Permissions) -> Result<NodeId> {
+    fn create(
+        &mut self,
+        parent: NodeId,
+        name: &str,
+        data: NodeData,
+        perms: Permissions,
+    ) -> Result<NodeId> {
         validate_name(name)?;
         if self.children(parent)?.contains_key(name) {
             return Err(FileSystemError::AlreadyExists);
@@ -220,7 +256,15 @@ impl RamFs {
 
         let id = NodeId(self.next_node_id);
         self.next_node_id += 1;
-        self.nodes.insert(id, FsNode { parent, perms, modified: None, content });
+        self.nodes.insert(
+            id,
+            FsNode {
+                parent,
+                perms,
+                modified: None,
+                content,
+            },
+        );
         self.children_mut(parent)?.insert(name.to_string(), id);
         Ok(id)
     }
@@ -274,7 +318,9 @@ impl RamFs {
         };
 
         if let Some(len) = new_len {
-            let Content::File(data) = &mut self.node_mut(id)?.content else { unreachable!() };
+            let Content::File(data) = &mut self.node_mut(id)?.content else {
+                unreachable!()
+            };
             grow(data, len)?; // The only step that can still fail, so it runs first.
             data.truncate(len);
         }

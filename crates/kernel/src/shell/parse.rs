@@ -9,7 +9,10 @@ pub enum Redirect {
     Out(String),
     Append(String),
     /// `<<delimiter`; the shell fills `body` with the lines that follow.
-    Here { delimiter: String, body: String },
+    Here {
+        delimiter: String,
+        body: String,
+    },
 }
 
 impl Redirect {
@@ -85,9 +88,13 @@ pub fn parse(line: &str) -> Result<Vec<Step>, ParseError> {
                 continue;
             }
             Token::In => (Redirect::In, "<"),
-            Token::HereDoc => {
-                (|delimiter| Redirect::Here { delimiter, body: String::new() }, "<<")
-            }
+            Token::HereDoc => (
+                |delimiter| Redirect::Here {
+                    delimiter,
+                    body: String::new(),
+                },
+                "<<",
+            ),
             Token::Out => (Redirect::Out, ">"),
             Token::Append => (Redirect::Append, ">>"),
             Token::And | Token::Semi => {
@@ -97,7 +104,10 @@ pub fn parse(line: &str) -> Result<Vec<Step>, ParseError> {
                         return Err(ParseError::MissingCommand("&&"));
                     }
                 } else {
-                    steps.push(Step { command: core::mem::take(&mut command), only_if_ok });
+                    steps.push(Step {
+                        command: core::mem::take(&mut command),
+                        only_if_ok,
+                    });
                 }
                 only_if_ok = and;
                 continue;
@@ -110,7 +120,10 @@ pub fn parse(line: &str) -> Result<Vec<Step>, ParseError> {
     }
 
     if !command.is_empty() {
-        steps.push(Step { command, only_if_ok });
+        steps.push(Step {
+            command,
+            only_if_ok,
+        });
     } else if only_if_ok {
         return Err(ParseError::MissingCommand("&&"));
     }

@@ -1,10 +1,13 @@
 use alloc::{collections::VecDeque, string::String, sync::Arc};
 
 use crate::{
-    console, fs::{
+    console,
+    fs::{
         Result,
         providers::dev::{Device, registry},
-    }, input::{Key, Keyboard}, print, println,
+    },
+    input::{Key, Keyboard},
+    print, println,
 };
 
 pub struct Cons {
@@ -13,7 +16,9 @@ pub struct Cons {
 
 impl Cons {
     pub fn new() -> Self {
-        Self { pending: spin::Mutex::new(VecDeque::new()) }
+        Self {
+            pending: spin::Mutex::new(VecDeque::new()),
+        }
     }
 
     fn read_line(&self) -> Option<String> {

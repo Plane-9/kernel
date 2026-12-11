@@ -84,8 +84,7 @@ impl AnsiParser {
                         {
                             self.invalid = true;
                         } else {
-                            self.current_param =
-                                self.current_param * 10 + digit;
+                            self.current_param = self.current_param * 10 + digit;
                         }
 
                         self.has_param = true;
@@ -202,14 +201,12 @@ pub fn apply_sgr(
 
             // Bright foreground
             90..=97 => {
-                *foreground =
-                    ansi_bright_color((params[i] - 90) as u8);
+                *foreground = ansi_bright_color((params[i] - 90) as u8);
             }
 
             // Bright background
             100..=107 => {
-                *background =
-                    ansi_bright_color((params[i] - 100) as u8);
+                *background = ansi_bright_color((params[i] - 100) as u8);
             }
 
             // Extended foreground/background

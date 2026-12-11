@@ -9,7 +9,11 @@ pub struct Color {
 
 impl Color {
     pub const BLACK: Color = Color { r: 0, g: 0, b: 0 };
-    pub const WHITE: Color = Color { r: 255, g: 255, b: 255 };
+    pub const WHITE: Color = Color {
+        r: 255,
+        g: 255,
+        b: 255,
+    };
     pub const RED: Color = Color { r: 255, g: 0, b: 0 };
     pub const GREEN: Color = Color { r: 0, g: 255, b: 0 };
     pub const BLUE: Color = Color { r: 0, g: 0, b: 255 };
@@ -37,7 +41,8 @@ impl Color {
     /// Avoids floats, which are software-emulated on the kernel target.
     pub fn lerp(&self, other: &Color, amount: u8) -> Color {
         let a = amount as u16;
-        let blend = |from: u8, to: u8| ((from as u16 * (255 - a) + to as u16 * a + 127) / 255) as u8;
+        let blend =
+            |from: u8, to: u8| ((from as u16 * (255 - a) + to as u16 * a + 127) / 255) as u8;
         Color {
             r: blend(self.r, other.r),
             g: blend(self.g, other.g),

@@ -93,7 +93,10 @@ fn temp_path() -> fs::Result<Path> {
     if !dir.exists() {
         fs::create_dir(&dir)?;
     }
-    Ok(dir.join(&alloc::format!("heredoc.{}", NEXT.fetch_add(1, Ordering::Relaxed))))
+    Ok(dir.join(&alloc::format!(
+        "heredoc.{}",
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )))
 }
 
 pub fn is_terminal(file: &File) -> bool {

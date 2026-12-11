@@ -6,7 +6,6 @@ pub use color::Color;
 use bootloader_api::info::{FrameBuffer, PixelFormat};
 use noto_sans_mono_bitmap::{get_raster, get_raster_width};
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FontSize {
     Size16 = 16,

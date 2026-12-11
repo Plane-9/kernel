@@ -14,8 +14,16 @@ use plane9_fs::{
 // Dummy providers
 // ---------------------------------------------------------------------------
 
-const ALL: PermissionsBits = PermissionsBits { read: true, write: true, execute: true };
-const PERMS: Permissions = Permissions { owner: ALL, group: ALL, other: ALL };
+const ALL: PermissionsBits = PermissionsBits {
+    read: true,
+    write: true,
+    execute: true,
+};
+const PERMS: Permissions = Permissions {
+    owner: ALL,
+    group: ALL,
+    other: ALL,
+};
 
 /// One line of a test tree. Paths are relative to the provider's root.
 enum Entry {
@@ -84,12 +92,16 @@ impl TreeFs {
         let (parent_path, name) = path.rsplit_once('/').unwrap_or(("", path));
         let mut parent = 0;
         for component in parent_path.split('/').filter(|c| !c.is_empty()) {
-            let TreeData::Dir(children) = &nodes[parent] else { panic!("bad layout: {path}") };
+            let TreeData::Dir(children) = &nodes[parent] else {
+                panic!("bad layout: {path}")
+            };
             parent = children[component];
         }
         let id = nodes.len();
         nodes.push(data);
-        let TreeData::Dir(children) = &mut nodes[parent] else { panic!("bad layout: {path}") };
+        let TreeData::Dir(children) = &mut nodes[parent] else {
+            panic!("bad layout: {path}")
+        };
         children.insert(name.to_string(), id);
     }
 }
@@ -114,12 +126,17 @@ impl FileSystemProvider for TreeFs {
                 Link(p, target) => (p, TreeData::Link(target.to_string())),
                 Attach(p, provider, args) => (
                     p,
-                    TreeData::Attach(AttachSpec { provider: provider.into(), args: args.into() }),
+                    TreeData::Attach(AttachSpec {
+                        provider: provider.into(),
+                        args: args.into(),
+                    }),
                 ),
             };
             Self::insert(&mut nodes, path, data);
         }
-        Ok(Self { nodes: Mutex::new(nodes) })
+        Ok(Self {
+            nodes: Mutex::new(nodes),
+        })
     }
 
     fn root(&self) -> Result<NodeId> {
@@ -141,11 +158,20 @@ impl FileSystemProvider for TreeFs {
         let nodes = self.nodes.lock().unwrap();
         let kind = match nodes.get(node.0 as usize).ok_or(FileSystemError::Stale)? {
             TreeData::Dir(_) => NodeData::Directory,
-            TreeData::File(content) => NodeData::File { size: Some(content.len() as u64) },
-            TreeData::Link(target) => NodeData::Symlink { target: target.clone() },
+            TreeData::File(content) => NodeData::File {
+                size: Some(content.len() as u64),
+            },
+            TreeData::Link(target) => NodeData::Symlink {
+                target: target.clone(),
+            },
             TreeData::Attach(spec) => NodeData::Attachment(spec.clone()),
         };
-        Ok(Metadata { kind, perms: PERMS, modified: None, generation: 0 })
+        Ok(Metadata {
+            kind,
+            perms: PERMS,
+            modified: None,
+            generation: 0,
+        })
     }
 
     fn read(&self, node: NodeId, offset: u64, buf: &mut [u8]) -> Result<usize> {
@@ -168,7 +194,11 @@ impl FileSystemProvider for TreeFs {
         };
         let start = cursor as usize;
         for (name, &id) in children.iter().skip(start).take(Self::PAGE) {
-            out.push(DirEntry { name: name.clone(), node: NodeId(id as u64), kind: kind_of(&nodes[id]) });
+            out.push(DirEntry {
+                name: name.clone(),
+                node: NodeId(id as u64),
+                kind: kind_of(&nodes[id]),
+            });
         }
         let next = start + Self::PAGE;
         Ok((next < children.len()).then_some(next as u64))
@@ -176,8 +206,9 @@ impl FileSystemProvider for TreeFs {
 
     fn write(&self, node: NodeId, offset: u64, buf: &[u8]) -> Result<usize> {
         let mut nodes = self.nodes.lock().unwrap();
-        let TreeData::File(content) =
-            nodes.get_mut(node.0 as usize).ok_or(FileSystemError::Stale)?
+        let TreeData::File(content) = nodes
+            .get_mut(node.0 as usize)
+            .ok_or(FileSystemError::Stale)?
         else {
             return Err(FileSystemError::IsADirectory);
         };
@@ -204,12 +235,22 @@ impl FileSystemProvider for MinimalFs {
         Err(FileSystemError::NotFound)
     }
     fn stat(&self, _node: NodeId) -> Result<Metadata> {
-        Ok(Metadata { kind: NodeData::Directory, perms: PERMS, modified: None, generation: 0 })
+        Ok(Metadata {
+            kind: NodeData::Directory,
+            perms: PERMS,
+            modified: None,
+            generation: 0,
+        })
     }
     fn read(&self, _node: NodeId, _offset: u64, _buf: &mut [u8]) -> Result<usize> {
         Err(FileSystemError::IsADirectory)
     }
-    fn read_dir(&self, _node: NodeId, _cursor: u64, _out: &mut Vec<DirEntry>) -> Result<Option<u64>> {
+    fn read_dir(
+        &self,
+        _node: NodeId,
+        _cursor: u64,
+        _out: &mut Vec<DirEntry>,
+    ) -> Result<Option<u64>> {
         Ok(None)
     }
 }
@@ -243,7 +284,10 @@ impl FileSystemProvider for BrokenFs {
 // ---------------------------------------------------------------------------
 
 fn spec(provider: &str, args: &str) -> AttachSpec {
-    AttachSpec { provider: provider.into(), args: args.into() }
+    AttachSpec {
+        provider: provider.into(),
+        args: args.into(),
+    }
 }
 
 fn builder() -> VfsBuilder {
@@ -272,13 +316,22 @@ fn read_to_string(vfs: &mut Vfs, path: &str) -> String {
 
 #[test]
 fn build_fails_for_unregistered_root_provider() {
-    assert_eq!(builder().build(spec("missing", "")).err(), Some(FileSystemError::UnknownProvider));
+    assert_eq!(
+        builder().build(spec("missing", "")).err(),
+        Some(FileSystemError::UnknownProvider)
+    );
 }
 
 #[test]
 fn build_propagates_root_constructor_error() {
-    assert_eq!(builder().build(spec("broken", "")).err(), Some(FileSystemError::IoError));
-    assert_eq!(builder().build(spec("tree", "no-such-layout")).err(), Some(FileSystemError::NotFound));
+    assert_eq!(
+        builder().build(spec("broken", "")).err(),
+        Some(FileSystemError::IoError)
+    );
+    assert_eq!(
+        builder().build(spec("tree", "no-such-layout")).err(),
+        Some(FileSystemError::NotFound)
+    );
 }
 
 #[test]
@@ -320,14 +373,23 @@ fn resolves_nested_file() {
 #[test]
 fn missing_component_is_not_found() {
     let mut vfs = vfs();
-    assert_eq!(vfs.resolve("/a/nope").err(), Some(FileSystemError::NotFound));
-    assert_eq!(vfs.resolve("/nope/x").err(), Some(FileSystemError::NotFound));
+    assert_eq!(
+        vfs.resolve("/a/nope").err(),
+        Some(FileSystemError::NotFound)
+    );
+    assert_eq!(
+        vfs.resolve("/nope/x").err(),
+        Some(FileSystemError::NotFound)
+    );
 }
 
 #[test]
 fn walking_through_a_file_is_not_a_directory() {
     let mut vfs = vfs();
-    assert_eq!(vfs.resolve("/a/x/y").err(), Some(FileSystemError::NotADirectory));
+    assert_eq!(
+        vfs.resolve("/a/x/y").err(),
+        Some(FileSystemError::NotADirectory)
+    );
 }
 
 #[test]
@@ -401,15 +463,24 @@ fn no_follow_returns_the_attachment_node_itself() {
     let mut vfs = vfs();
     let node = vfs.resolve_no_follow("/mnt").unwrap();
     assert_eq!(node.instance, vfs.root().instance);
-    assert_eq!(vfs.stat(node).unwrap().kind, NodeData::Attachment(spec("tree", "child")));
+    assert_eq!(
+        vfs.stat(node).unwrap().kind,
+        NodeData::Attachment(spec("tree", "child"))
+    );
     // Only the last component is not followed.
-    assert_eq!(vfs.resolve_no_follow("/mnt/inside").unwrap(), vfs.resolve("/mnt/inside").unwrap());
+    assert_eq!(
+        vfs.resolve_no_follow("/mnt/inside").unwrap(),
+        vfs.resolve("/mnt/inside").unwrap()
+    );
 }
 
 #[test]
 fn attachment_to_unregistered_provider_fails() {
     let mut vfs = vfs();
-    assert_eq!(vfs.resolve("/nowhere").err(), Some(FileSystemError::UnknownProvider));
+    assert_eq!(
+        vfs.resolve("/nowhere").err(),
+        Some(FileSystemError::UnknownProvider)
+    );
     // The node itself is still reachable, so it can be inspected or removed.
     assert!(vfs.resolve_no_follow("/nowhere").is_ok());
 }
@@ -444,13 +515,21 @@ fn symlink_inside_attachment_can_escape_to_root() {
 fn no_follow_returns_the_symlink_itself() {
     let mut vfs = vfs();
     let link = vfs.resolve_no_follow("/abs").unwrap();
-    assert_eq!(vfs.stat(link).unwrap().kind, NodeData::Symlink { target: "/a/x".into() });
+    assert_eq!(
+        vfs.stat(link).unwrap().kind,
+        NodeData::Symlink {
+            target: "/a/x".into()
+        }
+    );
 }
 
 #[test]
 fn symlink_loop_is_cut_off() {
     let mut vfs = vfs();
-    assert_eq!(vfs.resolve("/loop").err(), Some(FileSystemError::TooManyRedirects));
+    assert_eq!(
+        vfs.resolve("/loop").err(),
+        Some(FileSystemError::TooManyRedirects)
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -506,13 +585,28 @@ fn write_is_forwarded_and_extends_file() {
 fn unimplemented_methods_default_to_unsupported() {
     let mut vfs = vfs();
     let min = vfs.resolve("/min").unwrap();
-    let changes = StatChanges { perms: None, size: Some(0), modified: None, name: None };
-    assert_eq!(vfs.write(min, 0, b"x").err(), Some(FileSystemError::Unsupported));
+    let changes = StatChanges {
+        perms: None,
+        size: Some(0),
+        modified: None,
+        name: None,
+    };
     assert_eq!(
-        vfs.create(min, "f", NodeData::File { size: None }, PERMS).err(),
+        vfs.write(min, 0, b"x").err(),
         Some(FileSystemError::Unsupported)
     );
-    assert_eq!(vfs.remove(min, "f").err(), Some(FileSystemError::Unsupported));
-    assert_eq!(vfs.set_stat(min, &changes).err(), Some(FileSystemError::Unsupported));
+    assert_eq!(
+        vfs.create(min, "f", NodeData::File { size: None }, PERMS)
+            .err(),
+        Some(FileSystemError::Unsupported)
+    );
+    assert_eq!(
+        vfs.remove(min, "f").err(),
+        Some(FileSystemError::Unsupported)
+    );
+    assert_eq!(
+        vfs.set_stat(min, &changes).err(),
+        Some(FileSystemError::Unsupported)
+    );
     assert_eq!(vfs.read_dir_all(min).unwrap(), []);
 }

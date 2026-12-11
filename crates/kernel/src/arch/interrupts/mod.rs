@@ -45,7 +45,7 @@ pub fn init() {
 
 /// Enables interrupts. This is a convenience wrapper around
 /// `x86_64::instructions::interrupts::enable()`.
-/// 
+///
 /// Call only after interrupts::init() has been called and the kernel is ready to handle interrupts.
 pub fn enable() {
     x86_64::instructions::interrupts::enable();

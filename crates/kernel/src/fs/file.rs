@@ -47,7 +47,11 @@ impl File {
     }
 
     pub fn create(path: &Path) -> Result<Self> {
-        OpenOptions::new().write(true).create(true).truncate(true).open(path)
+        OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)
     }
 
     pub fn options() -> OpenOptions {
@@ -66,7 +70,11 @@ impl File {
         self.require(self.mode.is_write())?;
         let (node, append, offset) = (self.node, self.append, self.offset);
         let (offset, written) = fs::with_vfs(|vfs| {
-            let offset = if append { vfs.stat(node)?.size().unwrap_or(0) } else { offset };
+            let offset = if append {
+                vfs.stat(node)?.size().unwrap_or(0)
+            } else {
+                offset
+            };
             Ok((offset, vfs.write(node, offset, buf)?))
         })?;
         self.offset = offset + written as u64;
@@ -112,7 +120,10 @@ impl File {
         let offset = match pos {
             SeekFrom::Start(offset) => Some(offset),
             SeekFrom::End(delta) => {
-                let size = self.metadata()?.size().ok_or(FileSystemError::Unsupported)?;
+                let size = self
+                    .metadata()?
+                    .size()
+                    .ok_or(FileSystemError::Unsupported)?;
                 size.checked_add_signed(delta)
             }
             SeekFrom::Current(delta) => self.offset.checked_add_signed(delta),
@@ -131,7 +142,10 @@ impl File {
 
     pub fn set_len(&self, size: u64) -> Result<()> {
         self.require(self.mode.is_write())?;
-        let changes = StatChanges { size: Some(size), ..Default::default() };
+        let changes = StatChanges {
+            size: Some(size),
+            ..Default::default()
+        };
         fs::with_vfs(|vfs| vfs.set_stat(self.node, &changes))
     }
 
@@ -158,7 +172,11 @@ impl File {
     }
 
     fn require(&self, allowed: bool) -> Result<()> {
-        if allowed { Ok(()) } else { Err(FileSystemError::PermissionDenied) }
+        if allowed {
+            Ok(())
+        } else {
+            Err(FileSystemError::PermissionDenied)
+        }
     }
 }
 
@@ -255,7 +273,10 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<File> {
         }
         // Devices have no known size, so `> /dev/cons` must not try to truncate them.
         if options.truncate && meta.size().is_some() {
-            let changes = StatChanges { size: Some(0), ..Default::default() };
+            let changes = StatChanges {
+                size: Some(0),
+                ..Default::default()
+            };
             vfs.set_stat(located.node, &changes)?;
         }
 

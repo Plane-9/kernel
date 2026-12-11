@@ -17,7 +17,10 @@ pub const FREQUENCY_HZ: u32 = 1000;
 /// rate is `BASE_FREQUENCY_HZ / DIVISOR` (about 1000.15 Hz for 1000 Hz).
 pub const DIVISOR: u16 = {
     let divisor = (BASE_FREQUENCY_HZ + FREQUENCY_HZ / 2) / FREQUENCY_HZ;
-    assert!(divisor >= 1 && divisor <= u16::MAX as u32, "PIT frequency out of range");
+    assert!(
+        divisor >= 1 && divisor <= u16::MAX as u32,
+        "PIT frequency out of range"
+    );
     divisor as u16
 };
 

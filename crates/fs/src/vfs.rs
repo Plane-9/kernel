@@ -11,14 +11,7 @@
 //! let vfs = builder.build(AttachSpec { provider: "ramfs".into(), args: "".into() })?;
 //! ```
 
-use alloc::{
-    borrow::ToOwned,
-    collections::BTreeMap,
-    string::String,
-    sync::Arc,
-    vec,
-    vec::Vec,
-};
+use alloc::{borrow::ToOwned, collections::BTreeMap, string::String, sync::Arc, vec, vec::Vec};
 
 use crate::contract::{
     AttachSpec, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData, NodeId,
@@ -61,7 +54,10 @@ struct Route {
 
 impl Route {
     fn new(root: Node) -> Self {
-        Self { nodes: vec![root], names: Vec::new() }
+        Self {
+            nodes: vec![root],
+            names: Vec::new(),
+        }
     }
 
     fn top(&self) -> Node {
@@ -87,7 +83,10 @@ impl Route {
 
     fn into_located(self) -> Located {
         let path = Path::from_components(self.names.iter().map(String::as_str));
-        Located { node: self.top(), path }
+        Located {
+            node: self.top(),
+            path,
+        }
     }
 }
 
@@ -109,7 +108,9 @@ pub struct VfsBuilder {
 
 impl VfsBuilder {
     pub fn new() -> Self {
-        Self { registry: BTreeMap::new() }
+        Self {
+            registry: BTreeMap::new(),
+        }
     }
 
     /// Registers provider type `P` under `name`, the name attachments refer to.
@@ -131,7 +132,10 @@ impl VfsBuilder {
             by_spec: BTreeMap::new(),
             next_instance_id: 0,
             // Placeholder, replaced right below once the root instance exists.
-            root: Node { instance: InstanceId(0), id: NodeId(0) },
+            root: Node {
+                instance: InstanceId(0),
+                id: NodeId(0),
+            },
         };
 
         let instance = vfs.get_or_attach(&root)?;
@@ -225,7 +229,10 @@ impl Vfs {
             let current = route.top();
             let provider = self.provider(current.instance)?;
             let id = provider.walk(current.id, name)?;
-            let node = Node { instance: current.instance, id };
+            let node = Node {
+                instance: current.instance,
+                id,
+            };
 
             if is_last && !follow_last {
                 route.push(node, name);
@@ -334,8 +341,13 @@ impl Vfs {
         data: NodeData,
         perms: Permissions,
     ) -> Result<Node> {
-        let id = self.provider(parent.instance)?.create(parent.id, name, data, perms)?;
-        Ok(Node { instance: parent.instance, id })
+        let id = self
+            .provider(parent.instance)?
+            .create(parent.id, name, data, perms)?;
+        Ok(Node {
+            instance: parent.instance,
+            id,
+        })
     }
 
     /// Removes `name` from `parent`. Removing an attachment only removes the node;
@@ -380,11 +392,19 @@ impl Vfs {
 
     /// Creates the last component of `path` inside its parent, which must already exist.
     /// Creating `/` is `AlreadyExists`.
-    pub fn create_at(&mut self, path: &Path, data: NodeData, perms: Permissions) -> Result<Located> {
+    pub fn create_at(
+        &mut self,
+        path: &Path,
+        data: NodeData,
+        perms: Permissions,
+    ) -> Result<Located> {
         let (parent, name) = path.split().ok_or(FileSystemError::AlreadyExists)?;
         let parent = self.locate(&parent)?;
         let node = self.create(parent.node, name, data, perms)?;
-        Ok(Located { node, path: parent.path.join(name) })
+        Ok(Located {
+            node,
+            path: parent.path.join(name),
+        })
     }
 
     /// Removes the last component of `path` from its parent. An attachment or symlink there

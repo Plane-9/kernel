@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use lazy_static::lazy_static;
-use x86_64::{VirtAddr, structures::{gdt::{Descriptor, GlobalDescriptorTable}, tss::TaskStateSegment}};
 use x86_64::structures::gdt::SegmentSelector;
+use x86_64::{
+    VirtAddr,
+    structures::{
+        gdt::{Descriptor, GlobalDescriptorTable},
+        tss::TaskStateSegment,
+    },
+};
 
 pub const DOUBLE_FAULT_IST_INDEX: u16 = 0;
 
@@ -27,7 +33,14 @@ lazy_static! {
         let code_selector = gdt.append(Descriptor::kernel_code_segment());
         let data_selector = gdt.append(Descriptor::kernel_data_segment());
         let tss_selector = gdt.append(Descriptor::tss_segment(&TSS));
-        (gdt, Selectors { code_selector, data_selector, tss_selector })
+        (
+            gdt,
+            Selectors {
+                code_selector,
+                data_selector,
+                tss_selector,
+            },
+        )
     };
 }
 
@@ -38,8 +51,8 @@ struct Selectors {
 }
 
 pub fn init() {
-    use x86_64::instructions::tables::load_tss;
     use x86_64::instructions::segmentation::{CS, DS, ES, SS, Segment};
+    use x86_64::instructions::tables::load_tss;
 
     GDT.0.load();
     unsafe {

@@ -92,8 +92,15 @@ impl Path {
         if self.is_root() {
             return None;
         }
-        let (parent, name) = self.0.rsplit_once('/').expect("normalized paths start with /");
-        let parent = if parent.is_empty() { Self::root() } else { Path(String::from(parent)) };
+        let (parent, name) = self
+            .0
+            .rsplit_once('/')
+            .expect("normalized paths start with /");
+        let parent = if parent.is_empty() {
+            Self::root()
+        } else {
+            Path(String::from(parent))
+        };
         Some((parent, name))
     }
 
@@ -101,7 +108,8 @@ impl Path {
     /// `/ab` does not start with `/a`.
     pub fn starts_with(&self, base: &Path) -> bool {
         let mut mine = self.components();
-        base.components().all(|component| mine.next() == Some(component))
+        base.components()
+            .all(|component| mine.next() == Some(component))
     }
 }
 

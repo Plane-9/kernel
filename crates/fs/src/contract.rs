@@ -23,6 +23,8 @@ pub enum FileSystemError {
     NoSpace,
     /// The data is not in the expected format, e.g. a file read as text is not UTF-8.
     InvalidData,
+    /// Writing to a pipe whose read end is closed.
+    BrokenPipe,
 }
 
 impl core::fmt::Display for FileSystemError {
@@ -47,6 +49,7 @@ impl core::fmt::Display for FileSystemError {
             FileSystemError::WriteZero => "write accepted no data",
             FileSystemError::NoSpace => "no space left",
             FileSystemError::InvalidData => "invalid data",
+            FileSystemError::BrokenPipe => "broken pipe",
         })
     }
 }

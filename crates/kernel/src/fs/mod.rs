@@ -3,6 +3,7 @@
 //! Kernel-side owner of the global VFS. The filesystem logic lives in the `plane9-fs` crate.
 
 mod file;
+mod pipe;
 pub mod providers;
 
 pub use file::*;
@@ -12,7 +13,7 @@ pub use plane9_fs::*;
 use alloc::{string::String, sync::Arc, vec::Vec};
 use plane9_fs::providers::ramfs::RamFsProvider;
 
-use crate::fs::providers::dev::DeviceProvider;
+use crate::{fs::providers::{dev::DeviceProvider, proc::ProcProvider}, task};
 
 static VFS: spin::Once<spin::Mutex<Vfs>> = spin::Once::new();
 
@@ -30,6 +31,7 @@ pub fn init() -> Result<()> {
     let mut builder = VfsBuilder::new();
     builder.register::<RamFsProvider>("ramfs");
     builder.register::<DeviceProvider>("dev");
+    builder.register::<ProcProvider>("proc");
     init_with(builder, root_spec())
 }
 
@@ -48,6 +50,14 @@ pub fn with_vfs<R>(f: impl FnOnce(&mut Vfs) -> R) -> R {
     f(&mut VFS.get().expect("fs::init was not called").lock())
 }
 
+/// Like `with_vfs`, also passing a snapshot of the current task's namespace;
+/// before `task::init` the namespace is empty.
+pub fn with_ns<R>(f: impl FnOnce(&mut Vfs, &Namespace) -> R) -> R {
+    let empty = Namespace::new();
+    let ns = task::try_namespace();
+    with_vfs(|vfs| f(vfs, ns.as_deref().unwrap_or(&empty)))
+}
+
 /// The provider that owns `node`, to call after the VFS lock is released.
 pub fn provider_of(node: Node) -> Result<Arc<dyn FileSystemProvider>> {
     with_vfs(|vfs| vfs.provider(node.instance))
@@ -64,12 +74,12 @@ pub const DIR_PERMS: u16 = 0o755;
 
 /// The node at `path`, following symlinks and attachments.
 pub fn resolve(path: &Path) -> Result<Node> {
-    with_vfs(|vfs| vfs.resolve(path))
+    with_ns(|vfs, ns| vfs.resolve_in(ns, path))
 }
 
 /// The node at `path` and the real path to it.
 pub fn locate(path: &Path) -> Result<Located> {
-    with_vfs(|vfs| vfs.locate(path))
+    with_ns(|vfs, ns| vfs.locate_in(ns, path))
 }
 
 /// The real path: symlinks replaced by their targets, `..` applied to the real parent.
@@ -83,16 +93,16 @@ pub fn exists(path: &Path) -> bool {
 
 /// Metadata of what `path` points to, following symlinks and attachments.
 pub fn stat(path: &Path) -> Result<Metadata> {
-    with_vfs(|vfs| {
-        let node = vfs.resolve(path)?;
+    with_ns(|vfs, ns| {
+        let node = vfs.resolve_in(ns, path)?;
         vfs.stat(node)
     })
 }
 
 /// Metadata of the symlink or attachment itself when `path` ends in one.
 pub fn stat_no_follow(path: &Path) -> Result<Metadata> {
-    with_vfs(|vfs| {
-        let node = vfs.resolve_no_follow(path)?;
+    with_ns(|vfs, ns| {
+        let node = vfs.resolve_no_follow_in(ns, path)?;
         vfs.stat(node)
     })
 }
@@ -107,10 +117,7 @@ pub fn is_file(path: &Path) -> bool {
 
 /// Every entry of the directory at `path`, sorted as the provider returns them.
 pub fn read_dir(path: &Path) -> Result<Vec<DirEntry>> {
-    with_vfs(|vfs| {
-        let node = vfs.resolve(path)?;
-        vfs.read_dir_all(node)
-    })
+    with_ns(|vfs, ns| vfs.read_dir_in(ns, path))
 }
 
 /// Reads up to `buf.len()` bytes at `offset`. Returns 0 at the end of the file.
@@ -142,7 +149,11 @@ pub fn write_all(path: &Path, data: &[u8]) -> Result<()> {
 
 /// Appends `data` to the file, creating it if it does not exist (`>>`).
 pub fn append(path: &Path, data: &[u8]) -> Result<()> {
-    File::options().append(true).create(true).open(path)?.write_all(data)
+    File::options()
+        .append(true)
+        .create(true)
+        .open(path)?
+        .write_all(data)
 }
 
 /// Creates an empty file. Fails with `AlreadyExists` if anything is at `path`.
@@ -173,18 +184,18 @@ pub fn attach(path: &Path, spec: AttachSpec) -> Result<Located> {
 
 /// Creates any kind of node with explicit permissions.
 pub fn create(path: &Path, data: NodeData, perms: u16) -> Result<Located> {
-    with_vfs(|vfs| vfs.create_at(path, data, Permissions::from_octal(perms)))
+    with_ns(|vfs, ns| vfs.create_at_in(ns, path, data, Permissions::from_octal(perms)))
 }
 
 /// Removes the file, empty directory, symlink or attachment at `path`
 pub fn remove(path: &Path) -> Result<()> {
-    with_vfs(|vfs| vfs.remove_at(path))
+    with_ns(|vfs, ns| vfs.remove_at_in(ns, path))
 }
 
 /// Applies `changes` to what `path` points to.
 pub fn set_stat(path: &Path, changes: &StatChanges) -> Result<()> {
-    with_vfs(|vfs| {
-        let node = vfs.resolve(path)?;
+    with_ns(|vfs, ns| {
+        let node = vfs.resolve_in(ns, path)?;
         vfs.set_stat(node, changes)
     })
 }
@@ -202,8 +213,8 @@ pub fn truncate(path: &Path, size: u64) -> Result<()> {
 
 /// Renames the last component of `path`, staying in the same directory.
 pub fn rename(path: &Path, new_name: &str) -> Result<()> {
-    with_vfs(|vfs| {
-        let node = vfs.resolve_no_follow(path)?;
+    with_ns(|vfs, ns| {
+        let node = vfs.resolve_no_follow_in(ns, path)?;
         vfs.set_stat(
             node,
             &StatChanges {

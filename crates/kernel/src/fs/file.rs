@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use alloc::{string::String, vec::Vec};
 
 use crate::fs::{
     self, DirEntry, FileSystemError, Metadata, Node, NodeData, Path, Permissions, Result,
-    StatChanges,
+    StatChanges, pipe,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -34,11 +36,17 @@ impl FileMode {
 /// Not `Clone`: copies would each advance their own offset.
 #[derive(Debug)]
 pub struct File {
-    path: Path,
-    node: Node,
-    offset: u64,
+    backend: Backend,
+    offset: AtomicU64,
     mode: FileMode,
     append: bool,
+}
+
+#[derive(Debug)]
+enum Backend {
+    /// The real path at open time and the node it led to.
+    Node(Path, Node),
+    Pipe(pipe::End),
 }
 
 impl File {
@@ -58,25 +66,48 @@ impl File {
         OpenOptions::new()
     }
 
-    pub fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+    /// A new pipe: what is written to the second file is read from the first.
+    pub fn pipe() -> (File, File) {
+        let (read, write) = pipe::pipe();
+        let end = |end, mode| File {
+            backend: Backend::Pipe(end),
+            offset: AtomicU64::new(0),
+            mode,
+            append: false,
+        };
+        (end(read, FileMode::Read), end(write, FileMode::Write))
+    }
+
+    pub fn read(&self, buf: &mut [u8]) -> Result<usize> {
         self.require(self.mode.is_read())?;
-        let (node, offset) = (self.node, self.offset);
+        let node = match &self.backend {
+            Backend::Node(_, node) => *node,
+            Backend::Pipe(end) => return end.read(buf),
+        };
+        let offset = self.offset.load(Ordering::SeqCst);
         let read = fs::provider_of(node)?.read(node.id, offset, buf)?;
-        self.offset += read as u64;
+        self.offset.store(offset + read as u64, Ordering::SeqCst);
         Ok(read)
     }
 
-    pub fn write(&mut self, buf: &[u8]) -> Result<usize> {
+    pub fn write(&self, buf: &[u8]) -> Result<usize> {
         self.require(self.mode.is_write())?;
-        let (node, append, offset) = (self.node, self.append, self.offset);
+        let node = match &self.backend {
+            Backend::Node(_, node) => *node,
+            Backend::Pipe(end) => return end.write(buf),
+        };
         let provider = fs::provider_of(node)?;
-        let offset = if append { provider.stat(node.id)?.size().unwrap_or(0) } else { offset };
+        let offset = if self.append {
+            provider.stat(node.id)?.size().unwrap_or(0)
+        } else {
+            self.offset.load(Ordering::SeqCst)
+        };
         let written = provider.write(node.id, offset, buf)?;
-        self.offset = offset + written as u64;
+        self.offset.store(offset + written as u64, Ordering::SeqCst);
         Ok(written)
     }
 
-    pub fn read_exact(&mut self, mut buf: &mut [u8]) -> Result<()> {
+    pub fn read_exact(&self, mut buf: &mut [u8]) -> Result<()> {
         while !buf.is_empty() {
             match self.read(buf)? {
                 0 => return Err(FileSystemError::UnexpectedEof),
@@ -86,7 +117,7 @@ impl File {
         Ok(())
     }
 
-    pub fn read_to_end(&mut self) -> Result<Vec<u8>> {
+    pub fn read_to_end(&self) -> Result<Vec<u8>> {
         let mut data = Vec::new();
         let mut chunk = [0u8; 512];
         loop {
@@ -97,11 +128,11 @@ impl File {
         }
     }
 
-    pub fn read_to_string(&mut self) -> Result<String> {
+    pub fn read_to_string(&self) -> Result<String> {
         String::from_utf8(self.read_to_end()?).map_err(|_| FileSystemError::InvalidData)
     }
 
-    pub fn write_all(&mut self, mut buf: &[u8]) -> Result<()> {
+    pub fn write_all(&self, mut buf: &[u8]) -> Result<()> {
         while !buf.is_empty() {
             match self.write(buf)? {
                 0 => return Err(FileSystemError::WriteZero),
@@ -111,7 +142,7 @@ impl File {
         Ok(())
     }
 
-    pub fn seek(&mut self, pos: SeekFrom) -> Result<u64> {
+    pub fn seek(&self, pos: SeekFrom) -> Result<u64> {
         let offset = match pos {
             SeekFrom::Start(offset) => Some(offset),
             SeekFrom::End(delta) => {
@@ -121,18 +152,24 @@ impl File {
                     .ok_or(FileSystemError::Unsupported)?;
                 size.checked_add_signed(delta)
             }
-            SeekFrom::Current(delta) => self.offset.checked_add_signed(delta),
+            SeekFrom::Current(delta) => {
+                self.offset.load(Ordering::SeqCst).checked_add_signed(delta)
+            }
         };
-        self.offset = offset.ok_or(FileSystemError::InvalidArgument)?;
-        Ok(self.offset)
+        self.offset.store(
+            offset.ok_or(FileSystemError::InvalidArgument)?,
+            Ordering::SeqCst,
+        );
+        Ok(self.offset.load(Ordering::SeqCst))
     }
 
     pub fn position(&self) -> u64 {
-        self.offset
+        self.offset.load(Ordering::SeqCst)
     }
 
     pub fn metadata(&self) -> Result<Metadata> {
-        fs::with_vfs(|vfs| vfs.stat(self.node))
+        let node = self.vfs_node()?;
+        fs::with_vfs(|vfs| vfs.stat(node))
     }
 
     pub fn set_len(&self, size: u64) -> Result<()> {
@@ -141,21 +178,34 @@ impl File {
             size: Some(size),
             ..Default::default()
         };
-        fs::with_vfs(|vfs| vfs.set_stat(self.node, &changes))
+        let node = self.vfs_node()?;
+        fs::with_vfs(|vfs| vfs.set_stat(node, &changes))
     }
 
     pub fn read_dir(&self) -> Result<Vec<DirEntry>> {
         self.require(self.mode.is_read())?;
-        fs::with_vfs(|vfs| vfs.read_dir_all(self.node))
+        let node = self.vfs_node()?;
+        fs::with_vfs(|vfs| vfs.read_dir_all(node))
     }
 
-    /// The real path at open time; it does not follow later renames.
-    pub fn path(&self) -> &Path {
-        &self.path
+    /// The real path at open time; it does not follow later renames. `None` for pipes.
+    pub fn path(&self) -> Option<&Path> {
+        match &self.backend {
+            Backend::Node(path, _) => Some(path),
+            Backend::Pipe(_) => None,
+        }
     }
 
-    pub fn node(&self) -> Node {
-        self.node
+    /// `None` for pipes.
+    pub fn node(&self) -> Option<Node> {
+        match &self.backend {
+            Backend::Node(_, node) => Some(*node),
+            Backend::Pipe(_) => None,
+        }
+    }
+
+    fn vfs_node(&self) -> Result<Node> {
+        self.node().ok_or(FileSystemError::Unsupported)
     }
 
     pub fn mode(&self) -> FileMode {
@@ -252,12 +302,12 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<File> {
     let new_file = NodeData::File { size: None };
     let perms = Permissions::from_octal(fs::FILE_PERMS);
 
-    fs::with_vfs(|vfs| {
-        let located = match vfs.locate(path) {
+    fs::with_ns(|vfs, ns| {
+        let located = match vfs.locate_in(ns, path) {
             Ok(_) if options.create_new => return Err(FileSystemError::AlreadyExists),
             Ok(located) => located,
             Err(FileSystemError::NotFound) if options.create || options.create_new => {
-                vfs.create_at(path, new_file, perms)?
+                vfs.create_at_in(ns, path, new_file, perms)?
             }
             Err(err) => return Err(err),
         };
@@ -276,9 +326,8 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<File> {
         }
 
         Ok(File {
-            path: located.path,
-            node: located.node,
-            offset: 0,
+            backend: Backend::Node(located.path, located.node),
+            offset: AtomicU64::new(0),
             mode,
             append: options.append,
         })

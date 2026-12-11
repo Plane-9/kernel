@@ -48,14 +48,15 @@ impl Cons {
 
 impl Device for Cons {
     fn read(&self, _offset: u64, buf: &mut [u8]) -> Result<usize> {
-        let mut pending = self.pending.lock();
-        if pending.is_empty() {
+        // Never wait for keys while holding `pending`.
+        if self.pending.lock().is_empty() {
             match self.read_line() {
-                Some(line) => pending.extend(line.bytes()),
+                Some(line) => self.pending.lock().extend(line.bytes()),
                 None => return Ok(0),
             }
         }
 
+        let mut pending = self.pending.lock();
         let n = buf.len().min(pending.len());
         for (dst, src) in buf.iter_mut().zip(pending.drain(..n)) {
             *dst = src;

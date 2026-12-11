@@ -295,7 +295,7 @@ impl Vfs {
 
     /// Cloning the `Arc` releases the borrow on `self`, so callers can keep using the provider
     /// while attaching new instances.
-    fn provider(&self, instance: InstanceId) -> Result<Arc<dyn FileSystemProvider>> {
+    pub fn provider(&self, instance: InstanceId) -> Result<Arc<dyn FileSystemProvider>> {
         self.instances
             .get(&instance)
             .cloned()

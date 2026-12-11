@@ -61,7 +61,7 @@ impl File {
     pub fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
         self.require(self.mode.is_read())?;
         let (node, offset) = (self.node, self.offset);
-        let read = fs::with_vfs(|vfs| vfs.read(node, offset, buf))?;
+        let read = fs::provider_of(node)?.read(node.id, offset, buf)?;
         self.offset += read as u64;
         Ok(read)
     }
@@ -69,14 +69,9 @@ impl File {
     pub fn write(&mut self, buf: &[u8]) -> Result<usize> {
         self.require(self.mode.is_write())?;
         let (node, append, offset) = (self.node, self.append, self.offset);
-        let (offset, written) = fs::with_vfs(|vfs| {
-            let offset = if append {
-                vfs.stat(node)?.size().unwrap_or(0)
-            } else {
-                offset
-            };
-            Ok((offset, vfs.write(node, offset, buf)?))
-        })?;
+        let provider = fs::provider_of(node)?;
+        let offset = if append { provider.stat(node.id)?.size().unwrap_or(0) } else { offset };
+        let written = provider.write(node.id, offset, buf)?;
         self.offset = offset + written as u64;
         Ok(written)
     }

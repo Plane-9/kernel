@@ -9,8 +9,8 @@ pub use file::*;
 
 pub use plane9_fs::*;
 
-use alloc::{string::String, vec::Vec};
-use plane9_fs::{providers::ramfs::RamFsProvider};
+use alloc::{string::String, sync::Arc, vec::Vec};
+use plane9_fs::providers::ramfs::RamFsProvider;
 
 use crate::fs::providers::dev::DeviceProvider;
 
@@ -18,7 +18,10 @@ static VFS: spin::Once<spin::Mutex<Vfs>> = spin::Once::new();
 
 /// The provider mounted at `/` until there is a disk provider.
 fn root_spec() -> AttachSpec {
-    AttachSpec { provider: String::from("ramfs"), args: String::from("root") }
+    AttachSpec {
+        provider: String::from("ramfs"),
+        args: String::from("root"),
+    }
 }
 
 /// Registers the built-in providers and attaches the root. Needs the heap.
@@ -40,14 +43,18 @@ pub fn init_with(builder: VfsBuilder, root: AttachSpec) -> Result<()> {
     Ok(())
 }
 
-/// Runs `f` with the VFS locked.
+/// Runs `f` with the VFS locked. `f` must not block: use `provider_of` for reads and writes.
 pub fn with_vfs<R>(f: impl FnOnce(&mut Vfs) -> R) -> R {
     f(&mut VFS.get().expect("fs::init was not called").lock())
 }
 
+/// The provider that owns `node`, to call after the VFS lock is released.
+pub fn provider_of(node: Node) -> Result<Arc<dyn FileSystemProvider>> {
+    with_vfs(|vfs| vfs.provider(node.instance))
+}
+
 // ---------------------------------------------------------------------------
-// Path-based API. Each function locks the VFS once, so compound operations
-// (like `write_all`'s create + truncate + write) are not interleaved with others.
+// Path-based API. Reads and writes run without the VFS lock, since devices can block.
 // ---------------------------------------------------------------------------
 
 /// Default permissions for new files: rw-r--r--.
@@ -108,18 +115,13 @@ pub fn read_dir(path: &Path) -> Result<Vec<DirEntry>> {
 
 /// Reads up to `buf.len()` bytes at `offset`. Returns 0 at the end of the file.
 pub fn read(path: &Path, offset: u64, buf: &mut [u8]) -> Result<usize> {
-    with_vfs(|vfs| {
-        let node = vfs.resolve(path)?;
-        vfs.read(node, offset, buf)
-    })
+    let node = resolve(path)?;
+    provider_of(node)?.read(node.id, offset, buf)
 }
 
 /// The whole file.
 pub fn read_to_end(path: &Path) -> Result<Vec<u8>> {
-    with_vfs(|vfs| {
-        let node = vfs.resolve(path)?;
-        vfs.read_to_end(node)
-    })
+    File::open(path)?.read_to_end()
 }
 
 /// The whole file as text. Not UTF-8 is `InvalidData`.
@@ -129,41 +131,18 @@ pub fn read_to_string(path: &Path) -> Result<String> {
 
 /// Writes `buf` at `offset` in an existing file. Returns how many bytes were written.
 pub fn write(path: &Path, offset: u64, buf: &[u8]) -> Result<usize> {
-    with_vfs(|vfs| {
-        let node = vfs.resolve(path)?;
-        vfs.write(node, offset, buf)
-    })
+    let node = resolve(path)?;
+    provider_of(node)?.write(node.id, offset, buf)
 }
 
 /// Replaces the file's contents with `data`, creating the file if it does not exist (`>`).
 pub fn write_all(path: &Path, data: &[u8]) -> Result<()> {
-    with_vfs(|vfs| {
-        let node = open_or_create(vfs, path)?;
-        if vfs.stat(node)?.size().is_some() {
-            vfs.set_stat(node, &StatChanges { size: Some(0), ..Default::default() })?;
-        }
-        vfs.write_all(node, 0, data)
-    })
+    File::create(path)?.write_all(data)
 }
 
 /// Appends `data` to the file, creating it if it does not exist (`>>`).
 pub fn append(path: &Path, data: &[u8]) -> Result<()> {
-    with_vfs(|vfs| {
-        let node = open_or_create(vfs, path)?;
-        let end = vfs.stat(node)?.size().unwrap_or(0);
-        vfs.write_all(node, end, data)
-    })
-}
-
-fn open_or_create(vfs: &mut Vfs, path: &Path) -> Result<Node> {
-    match vfs.resolve(path) {
-        Ok(node) => Ok(node),
-        Err(FileSystemError::NotFound) => {
-            let perms = Permissions::from_octal(FILE_PERMS);
-            Ok(vfs.create_at(path, NodeData::File { size: None }, perms)?.node)
-        }
-        Err(err) => Err(err),
-    }
+    File::options().append(true).create(true).open(path)?.write_all(data)
 }
 
 /// Creates an empty file. Fails with `AlreadyExists` if anything is at `path`.
@@ -178,7 +157,13 @@ pub fn create_dir(path: &Path) -> Result<Located> {
 
 /// Creates a symlink at `path` pointing to `target` (absolute, or relative to `path`'s directory).
 pub fn create_symlink(path: &Path, target: &str) -> Result<Located> {
-    create(path, NodeData::Symlink { target: String::from(target) }, FILE_PERMS)
+    create(
+        path,
+        NodeData::Symlink {
+            target: String::from(target),
+        },
+        FILE_PERMS,
+    )
 }
 
 /// Creates an attachment node at `path`: walking into it enters the provider from `spec`.
@@ -206,23 +191,46 @@ pub fn set_stat(path: &Path, changes: &StatChanges) -> Result<()> {
 
 /// Shrinks or grows (with zeros) the file to `size` bytes.
 pub fn truncate(path: &Path, size: u64) -> Result<()> {
-    set_stat(path, &StatChanges { size: Some(size), ..no_changes() })
+    set_stat(
+        path,
+        &StatChanges {
+            size: Some(size),
+            ..no_changes()
+        },
+    )
 }
 
 /// Renames the last component of `path`, staying in the same directory.
 pub fn rename(path: &Path, new_name: &str) -> Result<()> {
     with_vfs(|vfs| {
         let node = vfs.resolve_no_follow(path)?;
-        vfs.set_stat(node, &StatChanges { name: Some(String::from(new_name)), ..no_changes() })
+        vfs.set_stat(
+            node,
+            &StatChanges {
+                name: Some(String::from(new_name)),
+                ..no_changes()
+            },
+        )
     })
 }
 
 pub fn set_perms(path: &Path, perms: u16) -> Result<()> {
-    set_stat(path, &StatChanges { perms: Some(Permissions::from_octal(perms)), ..no_changes() })
+    set_stat(
+        path,
+        &StatChanges {
+            perms: Some(Permissions::from_octal(perms)),
+            ..no_changes()
+        },
+    )
 }
 
 fn no_changes() -> StatChanges {
-    StatChanges { perms: None, size: None, modified: None, name: None }
+    StatChanges {
+        perms: None,
+        size: None,
+        modified: None,
+        name: None,
+    }
 }
 
 /// Filesystem queries as methods on `Path`, like `std::path::Path`:

@@ -18,6 +18,8 @@ mod touch;
 pub use touch::*;
 mod mkdir;
 pub use mkdir::*;
+mod sleep;
+pub use sleep::*;
 mod clear;
 pub use clear::*;
 mod helper;

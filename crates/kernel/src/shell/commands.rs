@@ -1,30 +1,37 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use super::{
-    Shell,
-    io::{Io, Status},
-};
+use super::{Shell, io::Status};
 use crate::shell::coreutils;
 
-pub type Command = fn(&mut Shell, &mut Io, &[&str]) -> Status;
+/// Runs in the shell's own task, so it can change the shell: `cd`, `exit`.
+pub type Builtin = fn(&mut Shell, &[&str]) -> Status;
+/// Runs in a task of its own, reading and writing its descriptors 0, 1 and 2.
+pub type Program = fn(&[&str]) -> Status;
 
-pub const COMMANDS: &[(&str, Command)] = &[
-    ("cat", coreutils::cat),
-    ("cd", coreutils::cd),
-    ("clear", coreutils::clear),
-    ("echo", coreutils::echo),
-    ("exit", coreutils::exit),
-    ("help", coreutils::help),
-    ("ls", coreutils::ls),
-    ("mkdir", coreutils::mkdir),
-    ("pwd", coreutils::pwd),
-    ("rm", coreutils::rm),
-    ("touch", coreutils::touch),
+#[derive(Clone, Copy)]
+pub enum Kind {
+    Builtin(Builtin),
+    Program(Program),
+}
+
+pub const COMMANDS: &[(&str, Kind)] = &[
+    ("cat", Kind::Program(coreutils::cat)),
+    ("cd", Kind::Builtin(coreutils::cd)),
+    ("clear", Kind::Program(coreutils::clear)),
+    ("echo", Kind::Program(coreutils::echo)),
+    ("exit", Kind::Builtin(coreutils::exit)),
+    ("help", Kind::Program(coreutils::help)),
+    ("ls", Kind::Program(coreutils::ls)),
+    ("mkdir", Kind::Program(coreutils::mkdir)),
+    ("pwd", Kind::Program(coreutils::pwd)),
+    ("rm", Kind::Program(coreutils::rm)),
+    ("sleep", Kind::Program(coreutils::sleep)),
+    ("touch", Kind::Program(coreutils::touch)),
 ];
 
-pub fn find(name: &str) -> Option<Command> {
+pub fn find(name: &str) -> Option<Kind> {
     COMMANDS
         .iter()
         .find(|(n, _)| *n == name)
-        .map(|&(_, command)| command)
+        .map(|&(_, kind)| kind)
 }

@@ -1,39 +1,45 @@
-use plane9_fs::NodeKind;
-
-use crate::{colored, fs, shell::{Shell, fail, io::{self, Io, Status}}};
 use core::fmt::Write;
 
+use plane9_fs::NodeKind;
 
-pub fn ls(shell: &mut Shell, io: &mut Io, args: &[&str]) -> Status {
+use crate::{
+    colored, fs,
+    shell::{
+        fail,
+        io::{self, Status, stdout},
+    },
+    task,
+};
+
+pub fn ls(args: &[&str]) -> Status {
     let path = match args {
-        [] => shell.current_dir().clone(),
-        [dir] => shell.current_dir().join(dir),
-        _ => fail!(io, "usage: ls [directory]"),
+        [] => task::cwd(),
+        [dir] => task::cwd().join(dir),
+        _ => fail!("usage: ls [directory]"),
     };
     let entries = match fs::read_dir(&path) {
         Ok(entries) => entries,
-        Err(err) => fail!(io, "ls: {}: {}", path, err),
+        Err(err) => fail!("ls: {}: {}", path, err),
     };
 
-    // Files get one name per line, so other programs can read them.
-    if !io::is_terminal(&io.stdout) {
+    let mut out = stdout();
+    // Files and pipes get one name per line, so other programs can read them.
+    if !io::is_terminal(io::STDOUT) {
         for entry in &entries {
-            writeln!(io.stdout, "{}", entry.name)?;
+            writeln!(out, "{}", entry.name)?;
         }
         return Ok(());
     }
     for entry in &entries {
         match entry.kind {
             NodeKind::Directory | NodeKind::Attachment => {
-                write!(io.stdout, "{}  ", colored!(34, entry.name))?
+                write!(out, "{}  ", colored!(34, entry.name))?
             }
-            _ => write!(io.stdout, "{}  ", entry.name)?,
+            _ => write!(out, "{}  ", entry.name)?,
         }
     }
     if !entries.is_empty() {
-        writeln!(io.stdout)?;
+        writeln!(out)?;
     }
     Ok(())
 }
-
-

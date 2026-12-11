@@ -1,23 +1,33 @@
-use crate::{fs::File, shell::{Shell, fail, io::{self, Io, Status}}};
+use crate::{
+    fs::File,
+    shell::{
+        fail,
+        io::{self, Status},
+    },
+    task,
+};
 
 /// With no files, copies stdin to stdout until end of file (Ctrl+D on the console).
-pub fn cat(shell: &mut Shell, io: &mut Io, args: &[&str]) -> Status {
+pub fn cat(args: &[&str]) -> Status {
+    let stdout = match io::file(io::STDOUT) {
+        Ok(file) => file,
+        Err(err) => fail!("cat: stdout: {}", err),
+    };
     if args.is_empty() {
-        return match io::copy(&mut io.stdin, &mut io.stdout) {
+        let copied = io::file(io::STDIN).and_then(|stdin| io::copy(&stdin, &stdout));
+        return match copied {
             Ok(_) => Ok(()),
-            Err(err) => fail!(io, "cat: {}", err),
+            Err(err) => fail!("cat: {}", err),
         };
     }
 
     let mut status = Ok(());
     for arg in args {
-        let path = shell.current_dir().join(arg);
-        let copied = File::open(&path).and_then(|mut file| io::copy(&mut file, &mut io.stdout));
+        let path = task::cwd().join(arg);
+        let copied = File::open(&path).and_then(|file| io::copy(&file, &stdout));
         if let Err(err) = copied {
-            status = Err(io.report(format_args!("cat: {}: {}", path, err)));
+            status = Err(io::report(format_args!("cat: {}: {}", path, err)));
         }
     }
     status
 }
-
-

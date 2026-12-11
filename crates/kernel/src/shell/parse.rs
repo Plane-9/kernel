@@ -38,7 +38,8 @@ impl Command {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
-    pub command: Command,
+    /// Commands joined by `|`, each one's stdout feeding the next one's stdin.
+    pub pipeline: Vec<Command>,
     /// Joined by `&&`: runs only if the previous step succeeded.
     pub only_if_ok: bool,
 }
@@ -49,7 +50,6 @@ pub enum ParseError {
     MissingTarget(&'static str),
     MissingCommand(&'static str),
     Unexpected(char),
-    PipesUnsupported,
 }
 
 impl fmt::Display for ParseError {
@@ -59,7 +59,6 @@ impl fmt::Display for ParseError {
             ParseError::MissingTarget(op) => write!(f, "expected a file after '{op}'"),
             ParseError::MissingCommand(op) => write!(f, "expected a command around '{op}'"),
             ParseError::Unexpected(c) => write!(f, "unexpected '{c}'"),
-            ParseError::PipesUnsupported => write!(f, "pipes are not supported yet"),
         }
     }
 }
@@ -73,10 +72,12 @@ enum Token {
     Append,
     And,
     Semi,
+    Pipe,
 }
 
 pub fn parse(line: &str) -> Result<Vec<Step>, ParseError> {
     let mut steps = Vec::new();
+    let mut pipeline = Vec::new();
     let mut command = Command::default();
     let mut only_if_ok = false;
     let mut tokens = tokenize(line)?.into_iter();
@@ -97,15 +98,26 @@ pub fn parse(line: &str) -> Result<Vec<Step>, ParseError> {
             ),
             Token::Out => (Redirect::Out, ">"),
             Token::Append => (Redirect::Append, ">>"),
+            Token::Pipe => {
+                if command.is_empty() {
+                    return Err(ParseError::MissingCommand("|"));
+                }
+                pipeline.push(core::mem::take(&mut command));
+                continue;
+            }
             Token::And | Token::Semi => {
                 let and = token == Token::And;
                 if command.is_empty() {
+                    if !pipeline.is_empty() {
+                        return Err(ParseError::MissingCommand("|"));
+                    }
                     if and {
                         return Err(ParseError::MissingCommand("&&"));
                     }
                 } else {
+                    pipeline.push(core::mem::take(&mut command));
                     steps.push(Step {
-                        command: core::mem::take(&mut command),
+                        pipeline: core::mem::take(&mut pipeline),
                         only_if_ok,
                     });
                 }
@@ -120,10 +132,13 @@ pub fn parse(line: &str) -> Result<Vec<Step>, ParseError> {
     }
 
     if !command.is_empty() {
+        pipeline.push(command);
         steps.push(Step {
-            command,
+            pipeline,
             only_if_ok,
         });
+    } else if !pipeline.is_empty() {
+        return Err(ParseError::MissingCommand("|"));
     } else if only_if_ok {
         return Err(ParseError::MissingCommand("&&"));
     }
@@ -167,7 +182,7 @@ fn tokenize(line: &str) -> Result<Vec<Token>, ParseError> {
                 tokens.push(Token::And);
                 continue;
             }
-            '|' => return Err(ParseError::PipesUnsupported),
+            '|' => Token::Pipe,
             _ => {
                 tokens.push(Token::Word(word(&mut chars)?));
                 continue;

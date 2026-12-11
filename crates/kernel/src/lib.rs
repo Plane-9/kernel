@@ -22,6 +22,7 @@ use x86_64::VirtAddr;
 use crate::{
     arch::{gdt, interrupts},
     drivers::framebuffer::{FontSize, FramebufferWriter},
+    fs::Path,
 };
 
 pub fn halt_loop() -> ! {
@@ -93,25 +94,41 @@ pub fn main(boot_info: &'static mut BootInfo) {
     );
 
     task::init();
-    task::spawn(|| {
-        for _ in 0..5 {
-            print!("A");
-            task::yield_now();
-        }
-    });
-    task::spawn(|| {
-        for _ in 0..5 {
-            print!("B");
-            task::yield_now();
-        }
-    });
-    for _ in 0..7 {
-        print!("M");
-        task::yield_now();
-    }
-    println!();
 
-    shell::Shell::new().expect("Failed to create shell").run();
+    fs::providers::proc::init().expect("procfs initialization failed");
+    serial_println!("procfs initialized: /proc");
+
+    task::spawn("init", || {
+        let fds = task::fds();
+
+        let std_path = Path::new("/dev/cons").expect("cons path invalid");
+
+        let stdin = match fs::open(&std_path, fs::OpenOptions::new().read(true)) {
+            Ok(file) => file,
+            Err(err) => {
+                serial_println!("Failed to open stdin: {}", err);
+                return;
+            }
+        };
+        let stdout = match fs::open(&std_path, fs::OpenOptions::new().write(true)) {
+            Ok(file) => file,
+            Err(err) => {
+                serial_println!("Failed to open stdout: {}", err);
+                return;
+            }
+        };
+
+        {
+            let mut fds = fds.lock();
+            fds.insert(stdin);
+            fds.insert(stdout);
+            fds.dup_to(1, 2);
+        }
+
+        shell::Shell::new().expect("Failed to create shell").run();
+    });
+    // The boot task has nothing left to do; returning would halt without ever yielding.
+    task::exit();
 }
 
 pub fn panic_handler(info: &core::panic::PanicInfo) -> ! {

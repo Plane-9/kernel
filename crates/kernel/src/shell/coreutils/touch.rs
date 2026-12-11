@@ -1,7 +1,10 @@
-use crate::{fs::{self, PathExt}, shell::{Shell, coreutils::helper::for_each_path, io::{Io, Status}}};
+use crate::{
+    fs::{self, PathExt},
+    shell::{coreutils::helper::for_each_path, io::Status},
+};
 
-pub fn touch(shell: &mut Shell, io: &mut Io, args: &[&str]) -> Status {
-    for_each_path(shell, io, args, "touch", |path| {
+pub fn touch(args: &[&str]) -> Status {
+    for_each_path(args, "touch", |path| {
         if path.exists() {
             Ok(())
         } else {

@@ -1,6 +1,6 @@
-use crate::shell::{Shell, io::{Io, Status}};
+use crate::shell::{Shell, io::Status};
 
-pub fn exit(shell: &mut Shell, _io: &mut Io, _args: &[&str]) -> Status {
+pub fn exit(shell: &mut Shell, _args: &[&str]) -> Status {
     shell.exit();
     Ok(())
 }

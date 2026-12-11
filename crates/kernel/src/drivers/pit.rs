@@ -5,7 +5,10 @@
 use x86_64::instructions::port::Port;
 use x86_64::structures::idt::InterruptStackFrame;
 
-use crate::{arch::interrupts::{self, Irq}, time};
+use crate::{
+    arch::interrupts::{self, Irq},
+    task, time,
+};
 
 /// Frequency of the PIT's input clock, in Hz.
 const BASE_FREQUENCY_HZ: u32 = 1_193_182;
@@ -52,6 +55,8 @@ pub fn init() {
 
 pub(crate) extern "x86-interrupt" fn handler(_stack_frame: InterruptStackFrame) {
     time::tick();
+    task::wake_expired();
 
     interrupts::end_of_interrupt(Irq::Timer);
+    task::preempt();
 }

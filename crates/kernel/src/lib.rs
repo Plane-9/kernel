@@ -12,6 +12,7 @@ mod drivers;
 mod fs;
 mod input;
 mod memory;
+mod rng;
 mod shell;
 mod task;
 mod time;

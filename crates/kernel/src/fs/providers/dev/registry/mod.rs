@@ -1,5 +1,6 @@
 mod cons;
 mod null;
+mod random;
 mod time;
 
 use crate::fs::providers::dev::Device;
@@ -16,6 +17,7 @@ pub fn register_default_devices() -> Result<()> {
     null::register()?;
     cons::register()?;
     time::register()?;
+    random::register()?;
     Ok(())
 }
 

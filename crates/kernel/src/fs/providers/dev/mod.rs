@@ -3,7 +3,7 @@
 
 mod registry;
 
-use alloc::{string::ToString, sync::Arc, vec::Vec};
+use alloc::{string::{String, ToString}, sync::Arc, vec::Vec};
 use plane9_fs::{AttachSpec, Path};
 
 use crate::fs::{
@@ -37,14 +37,14 @@ pub trait Device: Send + Sync {
     }
 }
 
-pub struct DeviceProvider {}
+pub struct DeviceProvider;
 
 impl FileSystemProvider for DeviceProvider {
     fn attach(_args: &str) -> Result<Self>
     where
         Self: Sized,
     {
-        Ok(Self {})
+        Ok(Self)
     }
 
     fn root(&self) -> Result<NodeId> {
@@ -106,14 +106,12 @@ impl FileSystemProvider for DeviceProvider {
 pub fn init() -> Result<()> {
     registry::register_default_devices()?;
 
-    fs::create(
-        &Path::new("/dev")?,
-        NodeData::Attachment(AttachSpec {
-            provider: "dev".to_string(),
-            args: "".to_string(),
-        }),
-        0o755,
+    fs::attach(
+        &Path::root().join("dev"),
+        AttachSpec {
+            provider: String::from("dev"),
+            args: String::new(),
+        },
     )?;
-
     Ok(())
 }

@@ -33,6 +33,7 @@ fn main() {
     // print serial output to the shell
     cmd.arg("-serial").arg("mon:stdio");
     cmd.arg("-display").arg("gtk");
+    cmd.arg("-accel").arg("kvm");
     // enable the guest to exit qemu
     cmd.arg("-device")
         .arg("isa-debug-exit,iobase=0xf4,iosize=0x04");

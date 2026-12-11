@@ -1,5 +1,6 @@
-mod null;
 mod cons;
+mod null;
+mod time;
 
 use crate::fs::providers::dev::Device;
 use alloc::{
@@ -14,6 +15,7 @@ static DEVICES: spin::RwLock<Registry> = spin::RwLock::new(Registry::new());
 pub fn register_default_devices() -> Result<()> {
     null::register()?;
     cons::register()?;
+    time::register()?;
     Ok(())
 }
 
@@ -46,7 +48,9 @@ impl Registry {
 
     /// Devices with an id of at least `from`, in id order.
     pub fn entries_from(&self, from: NodeId) -> impl Iterator<Item = (NodeId, &str)> {
-        self.by_id.range(from..).map(|(&id, (name, _))| (id, name.as_str()))
+        self.by_id
+            .range(from..)
+            .map(|(&id, (name, _))| (id, name.as_str()))
     }
 
     pub fn register(&mut self, name: &str, dev: Arc<dyn Device>) -> Result<NodeId> {

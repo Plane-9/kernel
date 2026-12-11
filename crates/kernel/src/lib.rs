@@ -14,6 +14,7 @@ mod input;
 mod memory;
 mod shell;
 mod task;
+mod time;
 
 use bootloader_api::BootInfo;
 use x86_64::VirtAddr;

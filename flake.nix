@@ -20,6 +20,7 @@
           "cargo"
           "rustc"
           "rust-std"
+          "rustfmt"
           "rust-src"
           "llvm-tools-preview"
         ])

@@ -42,6 +42,8 @@ pub struct Step {
     pub pipeline: Vec<Command>,
     /// Joined by `&&`: runs only if the previous step succeeded.
     pub only_if_ok: bool,
+    /// Ended by `&`: runs without the shell waiting for it.
+    pub background: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +74,7 @@ enum Token {
     Append,
     And,
     Semi,
+    Background,
     Pipe,
 }
 
@@ -105,8 +108,9 @@ pub fn parse(line: &str) -> Result<Vec<Step>, ParseError> {
                 pipeline.push(core::mem::take(&mut command));
                 continue;
             }
-            Token::And | Token::Semi => {
+            Token::And | Token::Semi | Token::Background => {
                 let and = token == Token::And;
+                let background = token == Token::Background;
                 if command.is_empty() {
                     if !pipeline.is_empty() {
                         return Err(ParseError::MissingCommand("|"));
@@ -114,11 +118,15 @@ pub fn parse(line: &str) -> Result<Vec<Step>, ParseError> {
                     if and {
                         return Err(ParseError::MissingCommand("&&"));
                     }
+                    if background {
+                        return Err(ParseError::MissingCommand("&"));
+                    }
                 } else {
                     pipeline.push(core::mem::take(&mut command));
                     steps.push(Step {
                         pipeline: core::mem::take(&mut pipeline),
                         only_if_ok,
+                        background,
                     });
                 }
                 only_if_ok = and;
@@ -136,6 +144,7 @@ pub fn parse(line: &str) -> Result<Vec<Step>, ParseError> {
         steps.push(Step {
             pipeline,
             only_if_ok,
+            background: false,
         });
     } else if !pipeline.is_empty() {
         return Err(ParseError::MissingCommand("|"));
@@ -176,10 +185,11 @@ fn tokenize(line: &str) -> Result<Vec<Token>, ParseError> {
             ';' => Token::Semi,
             '&' => {
                 chars.next();
-                if chars.next_if_eq(&'&').is_none() {
-                    return Err(ParseError::Unexpected('&'));
+                if chars.next_if_eq(&'&').is_some() {
+                    tokens.push(Token::And);
+                } else {
+                    tokens.push(Token::Background);
                 }
-                tokens.push(Token::And);
                 continue;
             }
             '|' => Token::Pipe,

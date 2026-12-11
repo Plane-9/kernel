@@ -36,6 +36,11 @@ impl Cons {
                     }
                 }
                 Ok(Key::Control('d')) if line.is_empty() => return None,
+                // Only reaches here with no job in front: drops the line, as shells do.
+                Ok(Key::Control('c')) => {
+                    println!("^C");
+                    return Some(String::from("\n"));
+                }
                 Ok(Key::Char(c)) => {
                     line.push(c);
                     print!("{}", c);

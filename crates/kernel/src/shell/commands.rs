@@ -20,13 +20,18 @@ pub const COMMANDS: &[(&str, Kind)] = &[
     ("clear", Kind::Program(coreutils::clear)),
     ("echo", Kind::Program(coreutils::echo)),
     ("exit", Kind::Builtin(coreutils::exit)),
+    ("grep", Kind::Program(coreutils::grep)),
+    ("head", Kind::Program(coreutils::head)),
     ("help", Kind::Program(coreutils::help)),
+    ("ln", Kind::Program(coreutils::ln)),
     ("ls", Kind::Program(coreutils::ls)),
     ("mkdir", Kind::Program(coreutils::mkdir)),
     ("pwd", Kind::Program(coreutils::pwd)),
     ("rm", Kind::Program(coreutils::rm)),
     ("sleep", Kind::Program(coreutils::sleep)),
+    ("tail", Kind::Program(coreutils::tail)),
     ("touch", Kind::Program(coreutils::touch)),
+    ("xxd", Kind::Program(coreutils::xxd)),
 ];
 
 pub fn find(name: &str) -> Option<Kind> {

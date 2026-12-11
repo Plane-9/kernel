@@ -13,7 +13,10 @@ pub use plane9_fs::*;
 use alloc::{string::String, sync::Arc, vec::Vec};
 use plane9_fs::providers::ramfs::RamFsProvider;
 
-use crate::{fs::providers::{dev::DeviceProvider, proc::ProcProvider}, task};
+use crate::{
+    fs::providers::{dev::DeviceProvider, proc::ProcProvider},
+    task,
+};
 
 static VFS: spin::Once<spin::Mutex<Vfs>> = spin::Once::new();
 
@@ -71,6 +74,8 @@ pub fn provider_of(node: Node) -> Result<Arc<dyn FileSystemProvider>> {
 pub const FILE_PERMS: u16 = 0o644;
 /// Default permissions for new directories: rwxr-xr-x.
 pub const DIR_PERMS: u16 = 0o755;
+/// Permissions of symlinks: rwxrwxrwx, as on Linux, where they are never checked.
+pub const SYMLINK_PERMS: u16 = 0o777;
 
 /// The node at `path`, following symlinks and attachments.
 pub fn resolve(path: &Path) -> Result<Node> {
@@ -173,7 +178,7 @@ pub fn create_symlink(path: &Path, target: &str) -> Result<Located> {
         NodeData::Symlink {
             target: String::from(target),
         },
-        FILE_PERMS,
+        SYMLINK_PERMS,
     )
 }
 

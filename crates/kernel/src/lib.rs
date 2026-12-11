@@ -107,6 +107,8 @@ pub fn main(boot_info: &'static mut BootInfo) {
     fs::providers::proc::init().expect("procfs initialization failed");
     serial_println!("procfs initialized: /proc");
 
+    input::spawn_service();
+
     user_test::spawn_all();
 
     task::spawn("init", || {

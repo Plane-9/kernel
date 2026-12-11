@@ -1,6 +1,9 @@
+use alloc::collections::VecDeque;
+
 use lazy_static::lazy_static;
 use pc_keyboard::{DecodedKey, HandleControl, KeyCode, ScancodeSet1, layouts};
 use spin::Mutex;
+use x86_64::instructions::interrupts::without_interrupts;
 
 use crate::task::WaitQueue;
 
@@ -196,7 +199,7 @@ impl Keyboard {
     }
 
     /// Decodes queued scancodes until one makes a key; a Shift press alone makes none.
-    fn next_key(&mut self) -> Option<Result<Key, pc_keyboard::Error>> {
+    pub(super) fn next_key(&mut self) -> Option<Result<Key, pc_keyboard::Error>> {
         while let Some(scan_code) = self.pop_scan_code() {
             match self.process_scan_code(scan_code) {
                 Ok(None) => continue,
@@ -206,9 +209,9 @@ impl Keyboard {
         None
     }
 
-    /// Blocks the current task until a key is pressed.
+    /// Blocks the current task until the input service hands over a key.
     pub fn wait_for_key() -> Result<Key, pc_keyboard::Error> {
-        KEYBOARD_WAIT.wait_until(|| KEYBOARD_HANDLER.lock().next_key())
+        Ok(KEYS_WAIT.wait_until(|| KEYS.lock().pop_front()))
     }
 
     fn process_scan_code(&self, scancode: u8) -> Result<Option<Key>, pc_keyboard::Error> {
@@ -230,8 +233,25 @@ impl Keyboard {
     }
 }
 
-/// Tasks waiting for a key; the keyboard IRQ wakes them.
+/// The input service waiting for scancodes; the keyboard IRQ wakes it.
 pub static KEYBOARD_WAIT: WaitQueue = WaitQueue::new();
+
+/// Decoded keys, for `wait_for_key`. Only locked with interrupts off.
+static KEYS: Mutex<VecDeque<Key>> = Mutex::new(VecDeque::new());
+static KEYS_WAIT: WaitQueue = WaitQueue::new();
+/// Keys past this are dropped, like scancodes past `KEYBOARD_BUFF_SIZE`.
+const KEYS_CAPACITY: usize = 64;
+
+/// Queues a decoded key for readers of the console.
+pub(super) fn push_key(key: Key) {
+    without_interrupts(|| {
+        let mut keys = KEYS.lock();
+        if keys.len() < KEYS_CAPACITY {
+            keys.push_back(key);
+        }
+    });
+    KEYS_WAIT.wake_all();
+}
 
 lazy_static! {
     pub static ref KEYBOARD_HANDLER: spin::Mutex<Keyboard> = spin::Mutex::new(Keyboard::new());

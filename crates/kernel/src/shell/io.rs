@@ -121,17 +121,28 @@ fn temp_path() -> fs::Result<Path> {
 
 /// Reads up to and without the next `\n`. `None` at end of file.
 pub fn read_line(file: &File) -> fs::Result<Option<String>> {
+    Ok(read_line_bytes(file)?.map(|mut line| {
+        if line.last() == Some(&b'\n') {
+            line.pop();
+        }
+        String::from_utf8_lossy(&line).into_owned()
+    }))
+}
+
+/// Reads up to and with the next `\n`; the last line of a file may lack it. `None` at end of file.
+pub fn read_line_bytes(file: &File) -> fs::Result<Option<Vec<u8>>> {
     let mut line = Vec::new();
     let mut byte = [0u8; 1];
     loop {
         match file.read(&mut byte)? {
             0 if line.is_empty() => return Ok(None),
-            0 => break,
-            _ if byte[0] == b'\n' => break,
+            0 => return Ok(Some(line)),
             _ => line.push(byte[0]),
         }
+        if byte[0] == b'\n' {
+            return Ok(Some(line));
+        }
     }
-    Ok(Some(String::from_utf8_lossy(&line).into_owned()))
 }
 
 /// Copies until end of file, locking each side only while using it: reads can block.

@@ -6,6 +6,7 @@ use core::fmt::Write;
 use crate::{
     colored,
     fs::{File, Result},
+    input,
     task::{self, FdTable},
 };
 
@@ -13,6 +14,7 @@ mod commands;
 mod coreutils;
 mod io;
 mod parse;
+mod regex;
 
 use commands::{Builtin, Kind};
 use io::{Failed, Status, fail, stdout};
@@ -24,6 +26,18 @@ pub struct Shell {
     user: &'static str, //TODO: add correst structs
     host: &'static str,
     privilege: char,
+    previous_dir: Option<crate::fs::Path>,
+    /// The last pipeline was stopped by Ctrl+C.
+    interrupted: bool,
+    jobs: Vec<Job>,
+}
+
+/// A pipeline started with `&`.
+struct Job {
+    number: usize,
+    ids: Vec<u64>,
+    temps: Vec<crate::fs::Path>,
+    text: String,
 }
 
 impl Shell {
@@ -34,11 +48,15 @@ impl Shell {
             user: "root",
             host: "plane9VM",
             privilege: '#',
+            previous_dir: None,
+            interrupted: false,
+            jobs: Vec::new(),
         })
     }
 
     pub fn run(&mut self) {
         while !self.should_exit {
+            self.reap_jobs();
             let prompt = alloc::format!(
                 "[{}@{}:{}]{} ",
                 self.user,
@@ -85,12 +103,14 @@ impl Shell {
         }
 
         let mut last: Status = Ok(());
+        self.interrupted = false;
         for step in steps {
             if step.only_if_ok && last.is_err() {
                 continue;
             }
-            last = self.exec_pipeline(&step.pipeline);
-            if self.should_exit {
+            last = self.exec_pipeline(&step.pipeline, step.background);
+            // Ctrl+C stops the whole line, not just the running command.
+            if self.should_exit || self.interrupted {
                 break;
             }
         }
@@ -114,7 +134,7 @@ impl Shell {
 
     /// Spawns every command at once, each one's stdout piped into the next one's stdin,
     /// then waits for all of them. The status is the last command's.
-    fn exec_pipeline(&mut self, pipeline: &[Command]) -> Status {
+    fn exec_pipeline(&mut self, pipeline: &[Command], background: bool) -> Status {
         // A lone builtin runs in the shell, so `cd` and `exit` affect it.
         if let [command] = pipeline
             && let Some(name) = command.args.first()
@@ -123,7 +143,13 @@ impl Shell {
             return self.exec_builtin(run, command);
         }
 
-        let base = task::fds().lock().clone();
+        let mut base = task::fds().lock().clone();
+        // Background jobs must not take keys from the prompt.
+        if background
+            && let Ok(null) = File::open(&crate::fs::Path::new("/dev/null").expect("valid path"))
+        {
+            base.set(io::STDIN, null);
+        }
         let mut temps = Vec::new();
         let mut stages = Vec::new();
         let mut next_stdin = None;
@@ -141,17 +167,77 @@ impl Shell {
             stages.push(spawn(command, fds, &mut temps));
         }
 
+        let ids: Vec<u64> = stages
+            .iter()
+            .filter_map(|stage| *stage.as_ref().ok()?)
+            .collect();
+        if background {
+            return self.add_job(pipeline, ids, temps);
+        }
+        input::set_foreground(&ids);
         let mut status = Ok(());
         for stage in stages {
             status = match stage {
-                Ok(Some(id)) if task::wait(id) == Some(0) => Ok(()),
-                Ok(Some(_)) => Err(Failed),
+                Ok(Some(id)) => match task::wait(id) {
+                    Some(0) => Ok(()),
+                    Some(task::KILLED) => {
+                        self.interrupted = true;
+                        Err(Failed)
+                    }
+                    _ => Err(Failed),
+                },
                 Ok(None) => Ok(()),
                 Err(failed) => Err(failed),
             };
         }
+        input::set_foreground(&[]);
         io::remove_temps(temps);
         status
+    }
+
+    fn add_job(
+        &mut self,
+        pipeline: &[Command],
+        ids: Vec<u64>,
+        temps: Vec<crate::fs::Path>,
+    ) -> Status {
+        let Some(&last) = ids.last() else {
+            io::remove_temps(temps);
+            return Err(Failed);
+        };
+        let number = self.jobs.iter().map(|job| job.number).max().unwrap_or(0) + 1;
+        let text = pipeline
+            .iter()
+            .map(|command| command.args.join(" "))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        writeln!(stdout(), "[{}] {}", number, last)?;
+        self.jobs.push(Job {
+            number,
+            ids,
+            temps,
+            text,
+        });
+        Ok(())
+    }
+
+    /// Reports and forgets background jobs whose tasks have all exited.
+    fn reap_jobs(&mut self) {
+        let finished =
+            |id: &u64| task::info(*id).is_none_or(|info| info.state == task::State::Dead);
+        let (done, running): (Vec<Job>, Vec<Job>) = core::mem::take(&mut self.jobs)
+            .into_iter()
+            .partition(|job| job.ids.iter().all(finished));
+        self.jobs = running;
+        for job in done {
+            let codes: Vec<Option<i32>> = job.ids.iter().map(|&id| task::wait(id)).collect();
+            let status = match codes.last().copied().flatten() {
+                Some(0) | None => String::from("Done"),
+                Some(code) => alloc::format!("Exit {}", code),
+            };
+            let _ = writeln!(stdout(), "[{}]  {}  {}", job.number, status, job.text);
+            io::remove_temps(job.temps);
+        }
     }
 
     /// Applies the redirects to the shell's own descriptors while `run` runs.

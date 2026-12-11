@@ -12,7 +12,7 @@ use x86_64::structures::idt::InterruptStackFrame;
 
 use crate::{
     arch::interrupts::{self, Irq},
-    input::keyboard::KEYBOARD_HANDLER,
+    input::keyboard::{KEYBOARD_HANDLER, KEYBOARD_WAIT},
 };
 
 /// PS/2 controller data port.
@@ -29,6 +29,7 @@ pub(crate) extern "x86-interrupt" fn handler(_stack_frame: InterruptStackFrame) 
     let scancode = read_scancode();
 
     KEYBOARD_HANDLER.lock().push_scan_code(scancode);
+    KEYBOARD_WAIT.wake_all();
 
     interrupts::end_of_interrupt(Irq::Keyboard);
 }

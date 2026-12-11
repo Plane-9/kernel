@@ -2,6 +2,8 @@ use lazy_static::lazy_static;
 use pc_keyboard::{DecodedKey, HandleControl, KeyCode, ScancodeSet1, layouts};
 use spin::Mutex;
 
+use crate::task::WaitQueue;
+
 pub const KEYBOARD_BUFF_SIZE: usize = 16;
 
 /// A decoded key press.
@@ -193,26 +195,20 @@ impl Keyboard {
         scan_code
     }
 
-    pub fn pop_key(&mut self) -> Result<Option<Key>, pc_keyboard::Error> {
-        let Some(scan_code) = self.pop_scan_code() else {
-            return Ok(None);
-        };
-        self.process_scan_code(scan_code)
+    /// Decodes queued scancodes until one makes a key; a Shift press alone makes none.
+    fn next_key(&mut self) -> Option<Result<Key, pc_keyboard::Error>> {
+        while let Some(scan_code) = self.pop_scan_code() {
+            match self.process_scan_code(scan_code) {
+                Ok(None) => continue,
+                result => return result.transpose(),
+            }
+        }
+        None
     }
 
+    /// Blocks the current task until a key is pressed.
     pub fn wait_for_key() -> Result<Key, pc_keyboard::Error> {
-        loop {
-            let key = x86_64::instructions::interrupts::without_interrupts(|| {
-                KEYBOARD_HANDLER.lock().pop_key()
-            })?;
-
-            if let Some(key) = key {
-                return Ok(key);
-            }
-
-            // Prevent busy waiting by halting the CPU until the next interrupt. This is more efficient than spinning in a loop.
-            x86_64::instructions::interrupts::enable_and_hlt();
-        }
+        KEYBOARD_WAIT.wait_until(|| KEYBOARD_HANDLER.lock().next_key())
     }
 
     fn process_scan_code(&self, scancode: u8) -> Result<Option<Key>, pc_keyboard::Error> {
@@ -233,6 +229,9 @@ impl Keyboard {
         Ok(Some(key))
     }
 }
+
+/// Tasks waiting for a key; the keyboard IRQ wakes them.
+pub static KEYBOARD_WAIT: WaitQueue = WaitQueue::new();
 
 lazy_static! {
     pub static ref KEYBOARD_HANDLER: spin::Mutex<Keyboard> = spin::Mutex::new(Keyboard::new());

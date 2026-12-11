@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use alloc::{string::String, vec::Vec};
+use alloc::{string::String, vec::Vec, format};
 
 use crate::{
     colored,
@@ -20,6 +20,9 @@ pub struct Shell {
     should_exit: bool,
     current_dir: Path,
     stdin: File,
+    user: &'static str, //TODO: add correst structs
+    host: &'static str,
+    privilege: char,
 }
 
 impl Shell {
@@ -28,12 +31,16 @@ impl Shell {
             should_exit: false,
             current_dir: Path::root(),
             stdin: File::open(&Path::new(io::CONSOLE)?)?,
+            user: "root",
+            host: "plane9VM",
+            privilege: '#',
         })
     }
 
     pub fn run(&mut self) {
         while !self.should_exit {
-            print!("{} {} ", self.current_dir, colored!(31, ">"));
+            let prompt = format!("[{}@{}:{}]{} ", self.user, self.host, self.current_dir, self.privilege);
+            print!("{}", colored!(32, prompt));
             match io::read_line(&mut self.stdin) {
                 Ok(Some(line)) => self.exec_line(&line),
                 Ok(None) => println!(), // Ctrl+D at the prompt

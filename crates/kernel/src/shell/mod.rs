@@ -11,6 +11,7 @@ use crate::{
 mod commands;
 mod io;
 mod parse;
+mod coreutils;
 
 use io::{Failed, Io, Status, fail};
 use parse::{Command, Redirect};

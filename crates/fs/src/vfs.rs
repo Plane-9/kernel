@@ -11,12 +11,20 @@
 //! let vfs = builder.build(AttachSpec { provider: "ramfs".into(), args: "".into() })?;
 //! ```
 
-use alloc::{borrow::ToOwned, collections::BTreeMap, string::String, sync::Arc, vec, vec::Vec};
+use alloc::{
+    borrow::ToOwned,
+    collections::{BTreeMap, BTreeSet},
+    string::String,
+    sync::Arc,
+    vec,
+    vec::Vec,
+};
 
 use crate::contract::{
     AttachSpec, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData, NodeId,
-    Permissions, Result, StatChanges,
+    NodeKind, Permissions, Result, StatChanges,
 };
+use crate::ns::Namespace;
 use crate::path::Path;
 
 /// Maximum number of attachments and symlinks a single resolution may follow.
@@ -45,47 +53,80 @@ pub struct Located {
     pub path: Path,
 }
 
-/// The route taken while resolving: every node passed through and the name used to enter it.
-/// `nodes[0]` is the root; `names[i]` is the name that led to `nodes[i + 1]`.
+/// One step of a route: the node the path reached, and what the namespace shows in its place.
+struct Level {
+    node: Node,
+    /// Tried in order; empty when the namespace voids `node`.
+    candidates: Vec<Node>,
+}
+
+impl Level {
+    fn new(ns: &Namespace, node: Node) -> Self {
+        Self {
+            node,
+            candidates: ns.route(&node).to_vec(),
+        }
+    }
+}
+
+/// The route taken while resolving: every level passed through and the name used to enter it.
+/// `levels[0]` is the root; `names[i]` is the name that led to `levels[i + 1]`.
 struct Route {
-    nodes: Vec<Node>,
+    levels: Vec<Level>,
     names: Vec<String>,
 }
 
 impl Route {
-    fn new(root: Node) -> Self {
+    fn new(ns: &Namespace, root: Node) -> Self {
         Self {
-            nodes: vec![root],
+            levels: vec![Level::new(ns, root)],
             names: Vec::new(),
         }
     }
 
-    fn top(&self) -> Node {
-        *self.nodes.last().expect("route always holds the root")
+    fn last(&self) -> &Level {
+        self.levels.last().expect("route always holds the root")
     }
 
-    fn push(&mut self, node: Node, name: &str) {
-        self.nodes.push(node);
+    fn candidates(&self) -> &[Node] {
+        &self.last().candidates
+    }
+
+    fn push(&mut self, ns: &Namespace, node: Node, name: &str) {
+        self.levels.push(Level::new(ns, node));
         self.names.push(name.to_owned());
     }
 
     /// `..`: at the root, stays at the root.
     fn pop(&mut self) {
         if self.names.pop().is_some() {
-            self.nodes.pop();
+            self.levels.pop();
         }
     }
 
     fn to_root(&mut self) {
-        self.nodes.truncate(1);
+        self.levels.truncate(1);
         self.names.clear();
     }
 
-    fn into_located(self) -> Located {
-        let path = Path::from_components(self.names.iter().map(String::as_str));
+    fn path(&self) -> Path {
+        Path::from_components(self.names.iter().map(String::as_str))
+    }
+
+    /// Where the path leads: the first candidate of the last level.
+    fn into_located(self) -> Result<Located> {
+        let node = *self.candidates().first().ok_or(FileSystemError::NotFound)?;
+        Ok(Located {
+            node,
+            path: self.path(),
+        })
+    }
+
+    /// The last node before shadowing: what a namespace rule covering this path is keyed on.
+    fn into_target(self) -> Located {
         Located {
-            node: self.top(),
-            path,
+            node: self.last().node,
+            path: self.path(),
         }
     }
 }
@@ -183,30 +224,65 @@ impl Vfs {
 
     /// Like `resolve`, also returning the real path to the node.
     pub fn locate(&mut self, path: impl AsRef<str>) -> Result<Located> {
-        self.locate_with(path.as_ref(), true)
+        self.locate_with(&Namespace::new(), path.as_ref(), true)
     }
 
     /// Like `resolve_no_follow`, also returning the real path to the node.
     pub fn locate_no_follow(&mut self, path: impl AsRef<str>) -> Result<Located> {
-        self.locate_with(path.as_ref(), false)
+        self.locate_with(&Namespace::new(), path.as_ref(), false)
     }
 
-    fn locate_with(&mut self, path: &str, follow_last: bool) -> Result<Located> {
+    /// Like `resolve`, applying the shadowings of `ns` at every step.
+    pub fn resolve_in(&mut self, ns: &Namespace, path: impl AsRef<str>) -> Result<Node> {
+        Ok(self.locate_in(ns, path)?.node)
+    }
+
+    /// Like `resolve_no_follow`, applying the shadowings of `ns` at every step.
+    pub fn resolve_no_follow_in(&mut self, ns: &Namespace, path: impl AsRef<str>) -> Result<Node> {
+        Ok(self.locate_no_follow_in(ns, path)?.node)
+    }
+
+    /// Like `locate`, applying the shadowings of `ns` at every step.
+    pub fn locate_in(&mut self, ns: &Namespace, path: impl AsRef<str>) -> Result<Located> {
+        self.locate_with(ns, path.as_ref(), true)
+    }
+
+    /// Like `locate_no_follow`, applying the shadowings of `ns` at every step.
+    pub fn locate_no_follow_in(
+        &mut self,
+        ns: &Namespace,
+        path: impl AsRef<str>,
+    ) -> Result<Located> {
+        self.locate_with(ns, path.as_ref(), false)
+    }
+
+    /// The node a namespace rule over `path` must be keyed on: resolved through `ns`,
+    /// except that the shadowings of the last node itself are not applied.
+    pub fn locate_target_in(&mut self, ns: &Namespace, path: impl AsRef<str>) -> Result<Located> {
+        Ok(self.route(ns, path.as_ref(), true)?.into_target())
+    }
+
+    fn locate_with(&mut self, ns: &Namespace, path: &str, follow_last: bool) -> Result<Located> {
+        self.route(ns, path, follow_last)?.into_located()
+    }
+
+    fn route(&mut self, ns: &Namespace, path: &str, follow_last: bool) -> Result<Route> {
         if !path.starts_with('/') {
             return Err(FileSystemError::InvalidPath);
         }
 
         // The route records where the lookup came from, so `..` can leave a provider's root
         // and land back in the parent provider without providers knowing about each other.
-        let mut route = Route::new(self.root);
+        let mut route = Route::new(ns, self.root);
         let mut redirects = 0;
-        self.walk_path(&mut route, path, follow_last, &mut redirects)?;
+        self.walk_path(ns, &mut route, path, follow_last, &mut redirects)?;
 
-        Ok(route.into_located())
+        Ok(route)
     }
 
     fn walk_path(
         &mut self,
+        ns: &Namespace,
         route: &mut Route,
         path: &str,
         follow_last: bool,
@@ -220,32 +296,30 @@ impl Vfs {
             match name {
                 "." => continue,
                 ".." => {
+                    // A voided directory cannot be left either, since it cannot be entered.
+                    if route.candidates().is_empty() {
+                        return Err(FileSystemError::NotFound);
+                    }
                     route.pop();
                     continue;
                 }
                 _ => {}
             }
 
-            let current = route.top();
-            let provider = self.provider(current.instance)?;
-            let id = provider.walk(current.id, name)?;
-            let node = Node {
-                instance: current.instance,
-                id,
-            };
+            let (provider, node) = self.walk_candidates(route.candidates(), name)?;
 
             if is_last && !follow_last {
-                route.push(node, name);
+                route.push(ns, node, name);
                 continue;
             }
 
-            match provider.stat(id)?.kind {
+            match provider.stat(node.id)?.kind {
                 NodeData::Attachment(spec) => {
                     Self::count_redirect(redirects)?;
                     let instance = self.get_or_attach(&spec)?;
                     let id = self.provider(instance)?.root()?;
                     // Same name in the path, but the node is the attached instance's root.
-                    route.push(Node { instance, id }, name);
+                    route.push(ns, Node { instance, id }, name);
                 }
                 NodeData::Symlink { target } => {
                     Self::count_redirect(redirects)?;
@@ -254,13 +328,38 @@ impl Vfs {
                     if target.starts_with('/') {
                         route.to_root();
                     }
-                    self.walk_path(route, &target, true, redirects)?;
+                    self.walk_path(ns, route, &target, true, redirects)?;
                 }
-                NodeData::File { .. } | NodeData::Directory => route.push(node, name),
+                NodeData::File { .. } | NodeData::Directory => route.push(ns, node, name),
             }
         }
 
         Ok(())
+    }
+
+    /// Walks `name` in the first of `dirs` that has it. Fails with the first candidate's error.
+    fn walk_candidates(
+        &self,
+        dirs: &[Node],
+        name: &str,
+    ) -> Result<(Arc<dyn FileSystemProvider>, Node)> {
+        let mut first_err = None;
+        for dir in dirs {
+            let provider = self.provider(dir.instance)?;
+            match provider.walk(dir.id, name) {
+                Ok(id) => {
+                    let node = Node {
+                        instance: dir.instance,
+                        id,
+                    };
+                    return Ok((provider, node));
+                }
+                Err(err) => {
+                    first_err.get_or_insert(err);
+                }
+            }
+        }
+        Err(first_err.unwrap_or(FileSystemError::NotFound))
     }
 
     fn count_redirect(redirects: &mut usize) -> Result<()> {
@@ -398,8 +497,25 @@ impl Vfs {
         data: NodeData,
         perms: Permissions,
     ) -> Result<Located> {
+        self.create_at_in(&Namespace::new(), path, data, perms)
+    }
+
+    /// Like `create_at`, through `ns`: a union creates in its first member,
+    /// and a voided path is `PermissionDenied`.
+    pub fn create_at_in(
+        &mut self,
+        ns: &Namespace,
+        path: &Path,
+        data: NodeData,
+        perms: Permissions,
+    ) -> Result<Located> {
         let (parent, name) = path.split().ok_or(FileSystemError::AlreadyExists)?;
-        let parent = self.locate(&parent)?;
+        if let Ok(target) = self.locate_target_in(ns, path)
+            && ns.route(&target.node).is_empty()
+        {
+            return Err(FileSystemError::PermissionDenied);
+        }
+        let parent = self.locate_in(ns, &parent)?;
         let node = self.create(parent.node, name, data, perms)?;
         Ok(Located {
             node,
@@ -410,8 +526,70 @@ impl Vfs {
     /// Removes the last component of `path` from its parent. An attachment or symlink there
     /// is removed itself, not what it points to. Removing `/` is `InvalidPath`.
     pub fn remove_at(&mut self, path: &Path) -> Result<()> {
+        self.remove_at_in(&Namespace::new(), path)
+    }
+
+    /// Like `remove_at`, through `ns`: removes from the union member that holds the name.
+    /// A voided path is `NotFound`; a shadowed one is `PermissionDenied`, since removing
+    /// would hit the hidden original instead of what the path shows.
+    pub fn remove_at_in(&mut self, ns: &Namespace, path: &Path) -> Result<()> {
         let (parent, name) = path.split().ok_or(FileSystemError::InvalidPath)?;
-        let parent = self.resolve(&parent)?;
-        self.remove(parent, name)
+        // A dangling symlink or broken attachment fails here, but can still be removed.
+        if let Ok(target) = self.locate_target_in(ns, path) {
+            match ns.route(&target.node) {
+                [] => return Err(FileSystemError::NotFound),
+                [node] if *node == target.node => {}
+                _ => return Err(FileSystemError::PermissionDenied),
+            }
+        }
+        let dirs = self.route(ns, parent.as_ref(), true)?.candidates().to_vec();
+        for dir in &dirs {
+            if self.provider(dir.instance)?.walk(dir.id, name).is_ok() {
+                return self.remove(*dir, name);
+            }
+        }
+        Err(FileSystemError::NotFound)
+    }
+
+    /// Every entry of the directory at `path`, through `ns`: a union lists each member's
+    /// entries, the first of each name winning, and voided entries are hidden.
+    pub fn read_dir_in(&mut self, ns: &Namespace, path: impl AsRef<str>) -> Result<Vec<DirEntry>> {
+        let dirs = self.route(ns, path.as_ref(), true)?.candidates().to_vec();
+        if dirs.is_empty() {
+            return Err(FileSystemError::NotFound);
+        }
+        let mut seen = BTreeSet::new();
+        let mut entries = Vec::new();
+        for dir in dirs {
+            for entry in self.read_dir_all(dir)? {
+                if seen.insert(entry.name.clone()) && !self.is_voided(ns, dir.instance, &entry) {
+                    entries.push(entry);
+                }
+            }
+        }
+        Ok(entries)
+    }
+
+    /// Whether `ns` voids `entry`, looked up as walking would: attachments by their root.
+    fn is_voided(&mut self, ns: &Namespace, instance: InstanceId, entry: &DirEntry) -> bool {
+        let mut node = Node {
+            instance,
+            id: entry.node,
+        };
+        if entry.kind == NodeKind::Attachment {
+            let root = self.stat(node).and_then(|meta| match meta.kind {
+                NodeData::Attachment(spec) => {
+                    let instance = self.get_or_attach(&spec)?;
+                    let id = self.provider(instance)?.root()?;
+                    Ok(Node { instance, id })
+                }
+                _ => Err(FileSystemError::Stale),
+            });
+            match root {
+                Ok(root) => node = root,
+                Err(_) => return false,
+            }
+        }
+        ns.route(&node).is_empty()
     }
 }

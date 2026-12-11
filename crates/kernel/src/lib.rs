@@ -13,6 +13,7 @@ mod fs;
 mod input;
 mod memory;
 mod shell;
+mod task;
 
 use bootloader_api::BootInfo;
 use x86_64::VirtAddr;
@@ -89,6 +90,25 @@ pub fn main(boot_info: &'static mut BootInfo) {
     println!(
         "This is a terminal, or kind of, because it does not have any input handling! So cool, isn't it, right! Don't be afraid of this long message, because it will, hopefully, wrap around to the next line."
     );
+
+    task::init();
+    task::spawn(|| {
+        for _ in 0..5 {
+            print!("A");
+            task::yield_now();
+        }
+    });
+    task::spawn(|| {
+        for _ in 0..5 {
+            print!("B");
+            task::yield_now();
+        }
+    });
+    for _ in 0..7 {
+        print!("M");
+        task::yield_now();
+    }
+    println!();
 
     shell::Shell::new().expect("Failed to create shell").run();
 }

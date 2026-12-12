@@ -1,6 +1,11 @@
-use x86_64::structures::paging::{
-    FrameAllocator, Mapper, OffsetPageTable, Page, PageTable, PageTableFlags, PhysFrame, Size4KiB,
-    mapper::MapToError,
+use spin::Mutex;
+use x86_64::{
+    VirtAddr,
+    structures::paging::{
+        FrameAllocator, Mapper, OffsetPageTable, Page, PageTable, PageTableFlags, PhysFrame,
+        Size4KiB, Translate,
+        mapper::{MapToError, TranslateResult},
+    },
 };
 
 use crate::memory;
@@ -9,8 +14,16 @@ pub const USER_SLOT: usize = 1; // 0x0000_0080_0000_0000..0x0000_0100_0000_0000
 pub const USER_BASE: u64 = (USER_SLOT as u64) << 39;
 pub const USER_END: u64 = USER_BASE + (1 << 39);
 
+struct Heap {
+    start: u64,
+    brk: u64,
+    mapped_end: u64,
+    limit: u64,
+}
+
 pub struct AddressSpace {
     pml4: PhysFrame,
+    heap: Mutex<Heap>,
 }
 
 impl AddressSpace {
@@ -27,7 +40,15 @@ impl AddressSpace {
             for i in 0..512 {
                 table[i] = kernel[i].clone();
             }
-            Some(Self { pml4: frame })
+            Some(Self {
+                pml4: frame,
+                heap: Mutex::new(Heap {
+                    start: 0,
+                    brk: 0,
+                    mapped_end: 0,
+                    limit: 0,
+                }),
+            })
         })
     }
 
@@ -55,5 +76,49 @@ impl AddressSpace {
 
     pub fn pml4(&self) -> PhysFrame {
         self.pml4
+    }
+
+    pub fn is_user_range_ok(&self, start: u64, len: u64, write: bool) -> bool {
+        memory::with(|m| {
+            let table = unsafe { &mut *m.phys_to_virt(self.pml4).as_mut_ptr() };
+            let mapper = unsafe { OffsetPageTable::new(table, m.offset) };
+            let first = Page::<Size4KiB>::containing_address(VirtAddr::new(start));
+            let last = Page::<Size4KiB>::containing_address(VirtAddr::new(start + len - 1));
+            Page::range_inclusive(first, last).all(|p| match mapper.translate(p.start_address()) {
+                TranslateResult::Mapped { flags, .. } => {
+                    flags.contains(PageTableFlags::USER_ACCESSIBLE)
+                        && (!write || flags.contains(PageTableFlags::WRITABLE))
+                }
+                _ => false,
+            })
+        })
+    }
+
+    pub fn set_heap(&self, start: u64, limit: u64) {
+        *self.heap.lock() = Heap {
+            start,
+            brk: start,
+            mapped_end: start,
+            limit,
+        };
+    }
+
+    pub fn brk(&self, new: u64) -> Option<u64> {
+        let mut h = self.heap.lock();
+        if new == 0 {
+            return Some(h.brk);
+        }
+        if new < h.start || new > h.limit {
+            return None;
+        }
+        let want = new.checked_add(4095)? & !4095;
+        while h.mapped_end < want {
+            let page = Page::containing_address(VirtAddr::new(h.mapped_end));
+            self.map(page, PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE)
+                .ok()?;
+            h.mapped_end += 4096;
+        }
+        h.brk = new;
+        Some(new)
     }
 }

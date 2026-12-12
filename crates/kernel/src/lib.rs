@@ -9,6 +9,7 @@ extern crate alloc;
 mod arch;
 mod console;
 mod drivers;
+mod exec;
 mod fs;
 mod input;
 mod memory;
@@ -17,9 +18,9 @@ mod shell;
 mod syscall;
 mod task;
 mod time;
-mod user_test;
 
 use bootloader_api::BootInfo;
+use plane9_fs::NodeData;
 use x86_64::{VirtAddr, registers::control::Cr3};
 
 use crate::{
@@ -28,6 +29,7 @@ use crate::{
     fs::Path,
 };
 
+
 pub fn halt_loop() -> ! {
     loop {
         // Halt the CPU until the next interrupt to save power
@@ -35,6 +37,18 @@ pub fn halt_loop() -> ! {
         // HLT will stop the CPU until the next interrupt, which is more efficient.
         x86_64::instructions::hlt();
     }
+}
+
+const ECHO_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/echo");
+const BIN_TABLE: &[(&str, &[u8])] = &[
+    ("/bin/echo", ECHO_PROGRAM),
+];
+
+fn load_program(path: &str, data: &[u8]) {
+    let path = Path::new(path).expect("invalid path");
+    fs::create(&path, NodeData::File { size: Some(data.len() as u64) }, 0o777)
+        .expect("failed to create file");
+    fs::write(&path, 0, data).expect("failed to write file");
 }
 
 pub fn main(boot_info: &'static mut BootInfo) {
@@ -109,7 +123,13 @@ pub fn main(boot_info: &'static mut BootInfo) {
 
     input::spawn_service();
 
-    user_test::spawn_all();
+    // Load programs on /bin
+    let path = Path::root().join("bin");
+    fs::create_dir(&path).expect("failed to create /bin");
+
+    for (path, program) in BIN_TABLE {
+        load_program(path, program);
+    }
 
     task::spawn("init", || {
         let fds = task::fds();

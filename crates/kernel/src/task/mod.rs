@@ -355,6 +355,21 @@ pub fn spawn_user(name: &str, space: Arc<AddressSpace>, f: impl FnOnce() + Send 
     spawn_task(name, resources().fork(Share::default()), Some(space), f)
 }
 
+pub fn spawn_user_with_fds(
+    name: &str,
+    space: Arc<AddressSpace>,
+    fds: FdTable,
+    f: impl FnOnce() + Send + 'static,
+) -> u64 {
+    let parent = resources();
+    let res = Resources {
+        fds: Arc::new(Mutex::new(fds)),
+        ns: fork(&parent.ns, false),
+        cwd: fork(&parent.cwd, false),
+    };
+    spawn_task(name, res, Some(space), f)
+}
+
 fn schedule(state: State) {
     without_interrupts(|| {
         let (target, dead) = {
@@ -535,6 +550,14 @@ pub fn fds() -> Arc<Mutex<FdTable>> {
 
 pub fn cwd() -> Path {
     resources().cwd.lock().clone()
+}
+
+pub fn space() -> Option<Arc<AddressSpace>> {
+    without_interrupts(|| {
+        let guard = SCHEDULER.lock();
+        let s = guard.as_ref()?;
+        s.tasks[&s.current].space.clone()
+    })
 }
 
 /// Also moves every task sharing the current task's directory.

@@ -1,3 +1,5 @@
+use alloc::vec::Vec;
+
 use crate::arch::gdt;
 
 pub unsafe fn enter_user(rip: u64, stack: u64) -> ! {

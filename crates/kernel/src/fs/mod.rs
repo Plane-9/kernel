@@ -84,6 +84,13 @@ pub fn resolve(path: &Path) -> Result<Node> {
 
 /// The node at `path` and the real path to it.
 pub fn locate(path: &Path) -> Result<Located> {
+    let path = if path.starts_with(&Path::root()) {
+        path.clone()
+    } else {
+        let curr = task::cwd();
+        curr.join(path.as_str())
+    };
+
     with_ns(|vfs, ns| vfs.locate_in(ns, path))
 }
 

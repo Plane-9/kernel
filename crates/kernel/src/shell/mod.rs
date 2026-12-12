@@ -263,6 +263,34 @@ impl Shell {
     }
 }
 
+fn find_executable(name: &str) -> Option<(crate::fs::Path, Arc<[u8]>)> {
+    let candidates: Vec<crate::fs::Path> = if name.contains('/') {
+        let path = if name.starts_with('/') {
+            crate::fs::Path::new(name).ok()?
+        } else {
+            task::cwd().join(name)
+        };
+        alloc::vec![path]
+    } else {
+        alloc::vec![
+            task::cwd().join(name),
+            crate::fs::Path::root().join("bin").join(name),
+        ]
+    };
+
+    for path in candidates {
+        let Ok(file) = File::open(&path) else { continue };
+        let Ok(bytes) = file.read_to_end() else { continue };
+        if bytes.len() > MAX_ELF {
+            continue;
+        }
+        return Some((path, Arc::from(bytes)));
+    }
+    None
+}
+
+const MAX_ELF: usize = 16 * 1024 * 1024;
+
 /// Starts `command` in a task of its own with `fds`. `None` for a command of only redirects.
 fn spawn(
     command: &Command,
@@ -278,15 +306,34 @@ fn spawn(
     let Some((name, args)) = command.args.split_first() else {
         return Ok(None); // Only redirects, like `> file`.
     };
-    let run = match commands::find(name) {
-        Some(Kind::Program(run)) => run,
+
+    match commands::find(name) {
+        // Kernel programs.
+        Some(Kind::Program(run)) => {
+            let args = args.to_vec();
+            return Ok(Some(task::spawn_with_fds(name, fds, move || {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                task::exit_with(if run(&args).is_ok() { 0 } else { 1 })
+            })));
+        }
         Some(Kind::Builtin(_)) => fail!("sh: {}: cannot be used in a pipeline", name),
-        None => fail!("sh: {}: command not found", name),
+        None => {}
+    }
+
+    // Not a kernel command: look for an ELF in the current directory, then in /bin.
+    let Some((path, image)) = find_executable(name) else {
+        fail!("sh: {}: command not found", name);
     };
 
-    let args = args.to_vec();
-    Ok(Some(task::spawn_with_fds(name, fds, move || {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        task::exit_with(if run(&args).is_ok() { 0 } else { 1 })
-    })))
+    // argv is NUL-separated, argv[0] first, every string NUL-terminated.
+    let mut argv = Vec::new();
+    for arg in core::iter::once(name).chain(args.iter()) {
+        argv.extend_from_slice(arg.as_bytes());
+        argv.push(0);
+    }
+
+    match crate::exec::spawn_elf_with_fds(path.as_str(), fds, image, argv) {
+        Ok(id) => Ok(Some(id)),
+        Err(err) => fail!("sh: {}: cannot execute: {:?}", name, err),
+    }
 }

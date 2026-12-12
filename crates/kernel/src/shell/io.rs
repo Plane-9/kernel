@@ -6,8 +6,6 @@ use core::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use spin::Mutex;
-
 use super::parse::Redirect;
 use crate::{
     fs::{self, File, FileSystemError, Path, PathExt},
@@ -92,7 +90,7 @@ pub fn redirect(fds: &mut FdTable, redirect: &Redirect, temps: &mut Vec<Path>) -
         }
         Redirect::Here { body, .. } => {
             let path = temp_path()?;
-            let mut file = File::options().write(true).create_new(true).open(&path)?;
+            let file = File::options().write(true).create_new(true).open(&path)?;
             temps.push(path.clone());
             file.write_all(body.as_bytes())?;
             fds.set(STDIN, File::open(&path)?);

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/kernel_start", "crates/kernel", "crates/fs"]
+members = ["crates/kernel_start", "crates/kernel", "crates/fs", "crates/galadriel", "usr/plane9_abi", "usr/plane9"]
+exclude = ["usr/programs"]
 
 [workspace.package]
 license = "MPL-2.0"

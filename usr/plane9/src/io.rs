@@ -1,0 +1,68 @@
+use crate::{fs::File, sys::exit};
+
+pub static STDIN: File = File { fd: 0 };
+pub static STDOUT: File = File { fd: 1 };
+pub static STDERR: File = File { fd: 2 };
+
+pub struct Stdin;
+pub struct Stdout;
+pub struct Stderr;
+
+impl core::fmt::Write for Stdout {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        STDOUT.write(s.as_bytes()).map_err(|_| core::fmt::Error)?;
+        Ok(())
+    }
+}
+impl core::fmt::Write for Stderr {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        STDERR.write(s.as_bytes()).map_err(|_| core::fmt::Error)?;
+        Ok(())
+    }
+}
+
+pub fn _print(args: core::fmt::Arguments) {
+    use core::fmt::Write;
+    let _ = Stdout.write_fmt(args);
+}
+
+pub fn _eprint(args: core::fmt::Arguments) {
+    use core::fmt::Write;
+    let _ = Stderr.write_fmt(args);
+}
+
+#[macro_export]
+macro_rules! print {
+    ($($arg:tt)*) => {
+        $crate::io::_print(core::format_args!($($arg)*))
+    };
+}
+
+#[macro_export]
+macro_rules! eprint {
+    ($($arg:tt)*) => {
+        $crate::io::_eprint(core::format_args!($($arg)*))
+    };
+}
+
+#[macro_export]
+macro_rules! println {
+    () => {
+        $crate::print!("\n")
+    };
+
+    ($($arg:tt)*) => {
+        $crate::print!("{}\n", core::format_args!($($arg)*))
+    };
+}
+
+#[macro_export]
+macro_rules! eprintln {
+    () => {
+        $crate::eprint!("\n")
+    };
+
+    ($($arg:tt)*) => {
+        $crate::eprint!("{}\n", core::format_args!($($arg)*))
+    };
+}

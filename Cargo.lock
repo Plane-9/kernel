@@ -318,6 +318,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "galadriel"
+version = "0.1.0"
+
+[[package]]
 name = "getrandom"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -408,12 +412,14 @@ name = "kernel"
 version = "0.1.0"
 dependencies = [
  "bootloader_api",
+ "galadriel",
  "lazy_static",
  "linked_list_allocator",
  "noto-sans-mono-bitmap",
  "pc-keyboard",
  "pic8259",
  "plane9-fs",
+ "plane9_abi",
  "spin",
  "uart_16550",
  "x86_64",
@@ -568,11 +574,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
+name = "plane9"
+version = "0.1.0"
+dependencies = [
+ "linked_list_allocator",
+ "plane9_abi",
+ "spin",
+]
+
+[[package]]
 name = "plane9-fs"
 version = "0.1.0"
 dependencies = [
  "spin",
 ]
+
+[[package]]
+name = "plane9_abi"
+version = "0.1.0"
 
 [[package]]
 name = "proc-macro2"

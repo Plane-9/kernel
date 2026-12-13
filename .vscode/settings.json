@@ -3,5 +3,8 @@
         "-Z",
         "bindeps"
     ],
-    "rust-analyzer.check.allTargets": false
+    "rust-analyzer.check.allTargets": false,
+    "rust-analyzer.diagnostics.disabled": [
+        "unlinked-file"
+    ]
 }

@@ -25,6 +25,7 @@ pub enum FileSystemError {
     InvalidData,
     /// Writing to a pipe whose read end is closed.
     BrokenPipe,
+    CrossFsp,
 }
 
 impl core::fmt::Display for FileSystemError {
@@ -50,6 +51,7 @@ impl core::fmt::Display for FileSystemError {
             FileSystemError::NoSpace => "no space left",
             FileSystemError::InvalidData => "invalid data",
             FileSystemError::BrokenPipe => "broken pipe",
+            FileSystemError::CrossFsp => "cross-fsp link",
         })
     }
 }
@@ -88,6 +90,20 @@ impl PermissionsBits {
 
     pub const fn all() -> Self {
         Self::new(true, true, true)
+    }
+
+    pub fn to_bits(&self) -> u8 {
+        let mut bits = 0;
+        if self.read {
+            bits |= 0b100;
+        }
+        if self.write {
+            bits |= 0b010;
+        }
+        if self.execute {
+            bits |= 0b001;
+        }
+        bits
     }
 }
 
@@ -156,6 +172,14 @@ impl Permissions {
             PermissionsBits::all(),
             PermissionsBits::all(),
         )
+    }
+
+    pub fn to_bits(&self) -> u16 {
+        let mut bits = 0;
+        bits |= (self.owner.to_bits() as u16) << 6;
+        bits |= (self.group.to_bits() as u16) << 3;
+        bits |= self.other.to_bits() as u16;
+        bits
     }
 }
 
@@ -303,6 +327,9 @@ pub trait FileSystemProvider: Send + Sync {
     }
     /// Applies the fields set in `changes` to the node represented by `node`; `None` fields are left untouched.
     fn set_stat(&self, _node: NodeId, _changes: &StatChanges) -> Result<()> {
+        Err(FileSystemError::Unsupported)
+    }
+    fn rename(&self, _old_parent: NodeId, _old_name: &str, _new_parent: NodeId, _new_name: &str) -> Result<()> {
         Err(FileSystemError::Unsupported)
     }
 }

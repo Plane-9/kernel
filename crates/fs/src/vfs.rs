@@ -14,7 +14,7 @@
 use alloc::{
     borrow::ToOwned,
     collections::{BTreeMap, BTreeSet},
-    string::String,
+    string::{String, ToString},
     sync::Arc,
     vec,
     vec::Vec,
@@ -33,7 +33,7 @@ pub const MAX_REDIRECTS: usize = 40;
 
 /// Identifies a running provider instance. Assigned by the VFS; providers never see it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct InstanceId(u64);
+pub struct InstanceId(pub u64);
 
 /// A node somewhere in the whole tree: which instance it belongs to and its ID inside it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -457,6 +457,40 @@ impl Vfs {
 
     pub fn set_stat(&self, node: Node, changes: &StatChanges) -> Result<()> {
         self.provider(node.instance)?.set_stat(node.id, changes)
+    }
+
+    pub fn rename(
+        &self,
+        old_parent: Node,
+        old_name: &str,
+        new_parent: Node,
+        new_name: &str,
+    ) -> Result<()> {
+        if old_parent.instance != new_parent.instance {
+            return Err(FileSystemError::CrossFsp);
+        }
+        if old_parent == new_parent {
+            if old_name == new_name {
+                return Ok(());
+            }
+
+            let file = self
+                .provider(old_parent.instance)?
+                .walk(old_parent.id, old_name)?;
+            self.set_stat(
+                Node {
+                    instance: old_parent.instance,
+                    id: file,
+                },
+                &StatChanges {
+                    name: Some(new_name.to_string()),
+                    ..Default::default()
+                },
+            )?;
+            return Ok(());
+        }
+        self.provider(old_parent.instance)?
+            .rename(old_parent.id, old_name, new_parent.id, new_name)
     }
 
     /// Reads a whole file. Works for files whose size is unknown (`size: None`), since it

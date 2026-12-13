@@ -1,12 +1,14 @@
-use alloc::sync::Arc;
-use plane9_abi::{errno::*, open_flags as of, sysnum};
+use alloc::{string::ToString, sync::Arc, vec::Vec};
+use plane9_abi::{Stat, errno::*, kind, open_flags as of, sysnum, whence};
+use plane9_fs::{FileSystemError, NodeData};
 use x86_64::instructions::interrupts;
 
 use crate::{
     arch::syscall::Regs,
-    fs,
+    fs::{self, AttachSpec, DIR_PERMS, FILE_PERMS, File, SYMLINK_PERMS},
     memory::space::{USER_BASE, USER_END},
-    serial_println, task,
+    task::{self, Fd},
+    time::TICKS_PER_SECOND,
 };
 
 type SysResult = Result<u64, i64>;
@@ -14,20 +16,40 @@ type SysResult = Result<u64, i64>;
 pub extern "C" fn dispatch(regs: &mut Regs) {
     interrupts::enable();
     let res: SysResult = match regs.rax {
-        sysnum::EXIT => task::exit_with(regs.rdi as i32),
-        sysnum::WRITE => sys_write(regs.rdi, regs.rsi, regs.rdx),
-        sysnum::READ => sys_read(regs.rdi, regs.rsi, regs.rdx),
-        sysnum::OPEN => sys_open(regs.rdi, regs.rsi, regs.rdx),
-        sysnum::CLOSE => sys_close(regs.rdi),
-        sysnum::BRK => sys_brk(regs.rdi),
-        sysnum::SPAWN => sys_spawn(regs.rdi, regs.rsi, regs.rdx, regs.r10),
-        sysnum::WAIT => sys_wait(regs.rdi),
+        sysnum::EXIT => sys_exit(regs[0]),
+        sysnum::WRITE => sys_write(regs[0], regs[1], regs[2]),
+        sysnum::READ => sys_read(regs[0], regs[1], regs[2]),
+        sysnum::OPEN => sys_open(regs[0], regs[1], regs[2]),
+        sysnum::CLOSE => sys_close(regs[0]),
+        sysnum::BRK => sys_brk(regs[0]),
+        sysnum::SPAWN => sys_spawn(regs[0], regs[1], regs[2], regs[3], regs[4], regs[5]),
+        sysnum::WAIT => sys_wait(regs[0], regs[1], regs[2]),
+        sysnum::CREATE => sys_create(regs[0], regs[1], regs[2], regs[3]),
+        sysnum::REMOVE => sys_remove(regs[0], regs[1]),
+        sysnum::SEEK => sys_seek(regs[0], regs[1], regs[2]),
+        sysnum::DUP => sys_dup(regs[0]),
+        sysnum::DUP2 => sys_dup2(regs[0], regs[1]),
+        sysnum::PIPE => sys_pipe(regs[0]),
+        sysnum::CHDIR => sys_chdir(regs[0], regs[1]),
+        sysnum::STAT => sys_stat(regs[0], regs[1], regs[2]),
+        sysnum::FSTAT => sys_fstat(regs[0], regs[1]),
+        sysnum::RENAME => sys_rename(regs[0], regs[1], regs[2], regs[3]),
+        sysnum::GETPID => sys_getpid(),
+        sysnum::YIELD => sys_yield(),
+        sysnum::SLEEP => sys_sleep(regs[0]),
+        sysnum::KILL => sys_kill(regs[0], regs[1]),
+        sysnum::DEFFSP => sys_deffsp(regs[0], regs[1], regs[2]),
+        sysnum::FSYNC => sys_fsync(regs[0]),
         _ => Err(ENOSYS),
     };
     regs.rax = match res {
         Ok(v) => v,
         Err(e) => (-e) as u64,
     };
+}
+
+fn sys_exit(code: u64) -> SysResult {
+    task::exit_with(code as i32);
 }
 
 fn sys_write(fd: u64, ptr: u64, len: u64) -> SysResult {
@@ -74,7 +96,14 @@ const MAX_PATH: u64 = 4096;
 const MAX_ARGS: u64 = 64 * 1024;
 const MAX_ELF: usize = 16 * 1024 * 1024;
 
-fn sys_spawn(path_ptr: u64, path_len: u64, args_ptr: u64, args_len: u64) -> SysResult {
+fn sys_spawn(
+    path_ptr: u64,
+    path_len: u64,
+    args_ptr: u64,
+    args_len: u64,
+    fdmap_ptr: u64,
+    fdmap_len: u64,
+) -> SysResult {
     if path_len > MAX_PATH || args_len > MAX_ARGS {
         return Err(E2BIG);
     }
@@ -88,13 +117,25 @@ fn sys_spawn(path_ptr: u64, path_len: u64, args_ptr: u64, args_len: u64) -> SysR
         return Err(EINVAL); // every argument must be NUL-terminated
     }
 
+    // Read the fdmap (an array of u64 pairs) into kernel memory
+    let fdmap: Vec<(u64, u64)> = user_slice(fdmap_ptr, fdmap_len)?
+        .chunks_exact(16)
+        .map(|chunk| {
+            let from = u64::from_le_bytes(chunk[0..8].try_into().unwrap());
+            let to = u64::from_le_bytes(chunk[8..16].try_into().unwrap());
+            (from, to)
+        })
+        .collect();
+
+    let fds = task::fds().lock().clone_with_fdmap(&fdmap);
+
     let file = fs::open(&path, fs::OpenOptions::new().read(true)).map_err(|_| ENOENT)?;
     let buf = file.read_to_end().map_err(|_| EIO)?;
     if buf.len() > MAX_ELF {
         return Err(EFBIG);
     }
 
-    crate::exec::spawn_elf(path.as_str(), Arc::from(buf), args)
+    crate::exec::spawn_elf_with_fds(path.as_str(), fds, Arc::from(buf), args)
         .map(|id| id as u64)
         .map_err(exec_errno)
 }
@@ -108,9 +149,222 @@ fn exec_errno(e: crate::exec::ExecError) -> i64 {
     }
 }
 
-fn sys_wait(pid: u64) -> SysResult {
+fn sys_wait(pid: u64, _status_ptr: u64, _flags: u64) -> SysResult {
     let status = task::wait(pid).ok_or(ECHILD)?;
     Ok(status as u32 as u64)
+}
+
+fn sys_create(path_ptr: u64, path_len: u64, args_ptr: u64, args_len: u64) -> SysResult {
+    let path_bytes = user_slice(path_ptr, path_len)?;
+    let path_str = core::str::from_utf8(path_bytes).map_err(|_| EINVAL)?;
+    let path = fs::Path::new(path_str).map_err(|_| EINVAL)?;
+
+    let args_bytes = user_slice(args_ptr, args_len)?;
+    let args_str = core::str::from_utf8(args_bytes).map_err(|_| EINVAL)?;
+    let args: Vec<&str> = args_str.split('\0').filter(|s| !s.is_empty()).collect();
+
+    let kind = args.first().ok_or(EINVAL)?;
+    match kind {
+        &"file" => {
+            let size = args
+                .get(1)
+                .map(|num_str| num_str.parse::<u64>().map_err(|_| EINVAL))
+                .transpose()?;
+
+            fs::create(&path, NodeData::File { size }, FILE_PERMS).map_err(|_| EEXIST)?;
+            Ok(0)
+        }
+        &"dir" => {
+            fs::create(&path, NodeData::Directory, DIR_PERMS).map_err(|_| EEXIST)?;
+            Ok(0)
+        }
+        &"sym" => {
+            let target_str = args.get(1).ok_or(EINVAL)?;
+            let target = target_str.to_string();
+
+            fs::create(&path, NodeData::Symlink { target }, SYMLINK_PERMS).map_err(|_| EEXIST)?;
+            Ok(0)
+        }
+        // &"hard" => {}
+        &"att" => {
+            let provider = args.get(1).ok_or(EINVAL)?.to_string();
+            let args = args.get(2).ok_or(EINVAL)?.to_string();
+
+            fs::create(
+                &path,
+                NodeData::Attachment(AttachSpec { provider, args }),
+                DIR_PERMS,
+            )
+            .map_err(|_| EEXIST)?;
+            Ok(0)
+        }
+        _ => Err(EINVAL),
+    }
+}
+
+fn sys_remove(_path_ptr: u64, _path_len: u64) -> SysResult {
+    Err(ENOSYS)
+}
+
+fn sys_seek(fd: u64, offset: u64, whence: u64) -> SysResult {
+    let Some(file) = task::fds().lock().get(fd as Fd) else {
+        return Err(EBADF);
+    };
+
+    file.seek(match whence {
+        whence::SET => fs::SeekFrom::Start(offset),
+        whence::CUR => fs::SeekFrom::Current(offset as i64),
+        whence::END => fs::SeekFrom::End(offset as i64),
+        _ => return Err(EINVAL),
+    })
+    .map_err(|_| EINVAL)
+}
+
+fn sys_dup(fd: u64) -> SysResult {
+    task::fds()
+        .lock()
+        .dup(fd as Fd)
+        .ok_or(EBADF)
+        .map(|fd| fd as u64)
+}
+
+fn sys_dup2(old_fd: u64, new_fd: u64) -> SysResult {
+    task::fds()
+        .lock()
+        .dup_to(old_fd as Fd, new_fd as Fd)
+        .ok_or(EBADF)?;
+    Ok(0)
+}
+
+fn sys_pipe(fds_ptr: u64) -> SysResult {
+    let out = user_slice_mut(fds_ptr, 8)?;
+
+    let (read, write) = File::pipe();
+
+    let (r, w) = {
+        let fds = task::fds();
+        let mut fds = fds.lock();
+
+        let r = fds.insert(read);
+        let w = fds.insert(write);
+        (r, w)
+    };
+
+    out[0..4].copy_from_slice(&(r as u32).to_le_bytes());
+    out[4..8].copy_from_slice(&(w as u32).to_le_bytes());
+    Ok(0)
+}
+
+fn sys_chdir(_path_ptr: u64, _path_len: u64) -> SysResult {
+    let bytes = user_slice(_path_ptr, _path_len)?;
+    let s = core::str::from_utf8(bytes).map_err(|_| EINVAL)?;
+    let path = fs::Path::new(s).map_err(|_| EINVAL)?;
+    task::set_cwd(path);
+    Err(ENOSYS)
+}
+
+fn sys_stat(path_ptr: u64, path_len: u64, stat_ptr: u64) -> SysResult {
+    if path_len > MAX_PATH {
+        return Err(ENAMETOOLONG);
+    }
+    let bytes = user_slice(path_ptr, path_len)?;
+    let s = core::str::from_utf8(bytes).map_err(|_| EINVAL)?;
+    let path = fs::Path::new(s).map_err(|_| EINVAL)?;
+
+    let node = fs::resolve(&path).map_err(|_| ENOENT)?;
+    let meta = fs::stat_for(node).map_err(|_| EIO)?;
+    write_stat(stat_ptr, &to_stat(node, &meta))
+}
+
+fn sys_fstat(fd: u64, stat_ptr: u64) -> SysResult {
+    let file = task::fds().lock().get(fd as Fd).ok_or(EBADF)?;
+    let node = file.node().ok_or(EINVAL)?;
+    let meta = fs::stat_for(node).map_err(|_| EIO)?;
+    write_stat(stat_ptr, &to_stat(node, &meta))
+}
+
+fn write_stat(out_ptr: u64, st: &Stat) -> SysResult {
+    // The first 4 bytes of the user's struct are its size.
+    let hdr = user_slice(out_ptr, 4)?;
+    let caller = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as usize;
+    if caller < 8 {
+        return Err(EINVAL); // too small to hold even kind
+    }
+    let n = caller.min(size_of::<Stat>());
+    let out = user_slice_mut(out_ptr, n as u64)?;
+
+    let bytes =
+        unsafe { core::slice::from_raw_parts(st as *const Stat as *const u8, size_of::<Stat>()) };
+    out.copy_from_slice(&bytes[..n]);
+    Ok(0)
+}
+
+fn to_stat(node: fs::Node, meta: &fs::Metadata) -> Stat {
+    let kind = match meta.kind {
+        NodeData::Directory => kind::DIR,
+        NodeData::File { .. } => kind::FILE,
+        NodeData::Symlink { .. } => kind::SYMLINK,
+        NodeData::Attachment(_) => kind::ATTACHMENT,
+    };
+
+    Stat {
+        struct_size: size_of::<Stat>() as u32,
+        kind,
+        size: meta.size().unwrap_or(0),
+        mode: meta.perms.to_bits() as u32,
+        nlink: 1,
+        mtime: meta.modified.unwrap_or(0),
+        ino: node.id.0,
+        dev: node.instance.0,
+        ..Default::default() // ctime = 0
+    }
+}
+
+fn sys_rename(
+    old_path_ptr: u64,
+    old_path_len: u64,
+    new_path_ptr: u64,
+    new_path_len: u64,
+) -> SysResult {
+    let old_bytes = user_slice(old_path_ptr, old_path_len)?;
+    let old_str = core::str::from_utf8(old_bytes).map_err(|_| EINVAL)?;
+    let old_path = fs::Path::new(old_str).map_err(|_| EINVAL)?;
+    let new_bytes = user_slice(new_path_ptr, new_path_len)?;
+    let new_str = core::str::from_utf8(new_bytes).map_err(|_| EINVAL)?;
+    let new_path = fs::Path::new(new_str).map_err(|_| EINVAL)?;
+
+    match fs::rename(&old_path, &new_path) {
+        Ok(()) => Ok(0),
+        Err(FileSystemError::CrossFsp) => Err(EXDEV),
+        Err(_) => Err(EIO),
+    }
+}
+
+fn sys_getpid() -> SysResult {
+    Ok(task::current())
+}
+
+fn sys_yield() -> SysResult {
+    task::yield_now();
+    Ok(0)
+}
+
+fn sys_sleep(ms: u64) -> SysResult {
+    task::sleep(ms * (TICKS_PER_SECOND / 1000));
+    Ok(0)
+}
+
+fn sys_kill(pid: u64, _reason: u64) -> SysResult {
+    task::kill(pid).map_err(|_| EINVAL)?;
+    Ok(0)
+}
+
+fn sys_deffsp(_name_ptr: u64, _name_len: u64, _chan_fd: u64) -> SysResult {
+    Err(ENOSYS)
+}
+
+fn sys_fsync(_fd: u64) -> SysResult {
+    Ok(0) // TODO: implement fsync when we have a filesystem that supports it
 }
 
 fn check(ptr: u64, len: u64, write: bool) -> Result<(), i64> {

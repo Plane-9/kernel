@@ -1,3 +1,5 @@
+use core::ops::Index;
+
 #[repr(C)]
 pub struct Regs {
     pub r15: u64,
@@ -16,6 +18,28 @@ pub struct Regs {
     pub rcx: u64,
     pub rax: u64,
 }
+
+impl Regs {
+    pub fn arg(&self, n: usize) -> &u64 {
+        match n {
+            0 => &self.rdi,
+            1 => &self.rsi,
+            2 => &self.rdx,
+            3 => &self.r10,
+            4 => &self.r8,
+            5 => &self.r9,
+            _ => panic!("invalid syscall argument index"),
+        }
+    }
+}
+
+impl Index<usize> for Regs {
+    type Output = u64;
+
+    fn index(&self, index: usize) -> &Self::Output {
+        self.arg(index)
+    }
+} 
 
 #[unsafe(naked)]
 pub extern "C" fn entry() {

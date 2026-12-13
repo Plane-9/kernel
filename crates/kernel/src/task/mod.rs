@@ -63,6 +63,13 @@ impl FdTable {
         self.table.len() - 1
     }
 
+    fn insert_shared_at(&mut self, fd: Fd, file: Arc<File>) {
+        if self.table.len() <= fd {
+            self.table.resize(fd + 1, None);
+        }
+        self.table[fd] = Some(file);
+    }
+
     /// Release the table's lock before using the file: reads can block.
     pub fn get(&self, fd: Fd) -> Option<Arc<File>> {
         self.table.get(fd)?.clone()
@@ -78,6 +85,12 @@ impl FdTable {
 
     pub fn remove(&mut self, fd: Fd) -> Option<Arc<File>> {
         self.table.get_mut(fd)?.take()
+    }
+
+    /// Duplicates the file descriptor `fd` to the lowest free descriptor, returning it.
+    pub fn dup(&mut self, fd: Fd) -> Option<Fd> {
+        let file = self.get(fd)?;
+        Some(self.insert_shared(file))
     }
 
     /// Makes `to` the same open file as `from`, closing what `to` held.
@@ -96,6 +109,16 @@ impl FdTable {
             .iter()
             .enumerate()
             .filter_map(|(fd, file)| Some((fd, file.as_ref()?)))
+    }
+
+    pub fn clone_with_fdmap(&self, fdmap: &[(u64, u64)]) -> Self {
+        let mut new = Self::new();
+        for &(from, to) in fdmap {
+            if let Some(file) = self.get(from as usize) {
+                new.insert_shared_at(to as usize, file);
+            }
+        }
+        new
     }
 }
 

@@ -111,6 +111,10 @@ pub fn stat(path: &Path) -> Result<Metadata> {
     })
 }
 
+pub fn stat_for(node: Node) -> Result<Metadata> {
+    with_vfs(|vfs| vfs.stat(node))
+}
+
 /// Metadata of the symlink or attachment itself when `path` ends in one.
 pub fn stat_no_follow(path: &Path) -> Result<Metadata> {
     with_ns(|vfs, ns| {
@@ -223,17 +227,17 @@ pub fn truncate(path: &Path, size: u64) -> Result<()> {
     )
 }
 
-/// Renames the last component of `path`, staying in the same directory.
-pub fn rename(path: &Path, new_name: &str) -> Result<()> {
+/// Renames a path into another. Fails with `CrossFsp` if the two paths are on different providers.
+pub fn rename(old_path: &Path, new_path: &Path) -> Result<()> {
     with_ns(|vfs, ns| {
-        let node = vfs.resolve_no_follow_in(ns, path)?;
-        vfs.set_stat(
-            node,
-            &StatChanges {
-                name: Some(String::from(new_name)),
-                ..no_changes()
-            },
-        )
+        let old_parent = old_path.parent().ok_or(FileSystemError::InvalidPath)?;
+        let old_parent = vfs.resolve_in(ns, old_parent)?;
+        let old_name = old_path.file_name().ok_or(FileSystemError::InvalidPath)?;
+        let new_parent = new_path.parent().ok_or(FileSystemError::InvalidPath)?;
+        let new_parent = vfs.resolve_in(ns, new_parent)?;
+        let new_name = new_path.file_name().ok_or(FileSystemError::InvalidPath)?;
+
+        vfs.rename(old_parent, old_name, new_parent, new_name)
     })
 }
 

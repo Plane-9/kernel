@@ -603,6 +603,29 @@ pub fn space() -> Option<Arc<AddressSpace>> {
     })
 }
 
+pub fn replace_current_space(
+    new_space: Arc<AddressSpace>,
+) -> Result<Arc<AddressSpace>, Arc<AddressSpace>> {
+    without_interrupts(|| {
+        let mut guard = SCHEDULER.lock();
+        let scheduler = guard.as_mut().expect("scheduler not initialized");
+        let task = scheduler.tasks.get_mut(&scheduler.current).unwrap();
+        let Some(old_space) = task.space.as_ref() else {
+            return Err(new_space);
+        };
+        assert_eq!(
+            Cr3::read().0,
+            old_space.pml4(),
+            "current task address space is not loaded"
+        );
+
+        let new_pml4 = new_space.pml4();
+        let old_space = task.space.replace(new_space).unwrap();
+        unsafe { Cr3::write(new_pml4, Cr3Flags::empty()) };
+        Ok(old_space)
+    })
+}
+
 /// Also moves every task sharing the current task's directory.
 pub fn set_cwd(path: Path) {
     *resources().cwd.lock() = path;

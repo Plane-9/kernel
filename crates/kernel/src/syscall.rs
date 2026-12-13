@@ -1,5 +1,11 @@
 use alloc::{string::ToString, sync::Arc, vec::Vec};
-use plane9_abi::{Stat, errno::*, kind, open_flags as of, sysnum, whence};
+use plane9_abi::{
+    Stat,
+    errno::*,
+    kind, open_flags as of,
+    rfork_flags::{RFFD, RFNS, RFPROC},
+    sysnum, whence,
+};
 use plane9_fs::{FileSystemError, NodeData};
 use x86_64::instructions::interrupts;
 
@@ -23,6 +29,14 @@ pub extern "C" fn dispatch(regs: &mut TrapFrame) {
         sysnum::CLOSE => sys_close(regs[0]),
         sysnum::BRK => sys_brk(regs[0]),
         sysnum::SPAWN => sys_spawn(regs[0], regs[1], regs[2], regs[3], regs[4], regs[5]),
+        sysnum::EXEC => {
+            let path_ptr = regs.rdi;
+            let path_len = regs.rsi;
+            let args_ptr = regs.rdx;
+            let args_len = regs.r10;
+            sys_exec(path_ptr, path_len, args_ptr, args_len, regs)
+        }
+        sysnum::RFORK => sys_rfork(regs.rdi, regs),
         sysnum::WAIT => sys_wait(regs[0], regs[1], regs[2]),
         sysnum::CREATE => sys_create(regs[0], regs[1], regs[2], regs[3]),
         sysnum::REMOVE => sys_remove(regs[0], regs[1]),
@@ -64,8 +78,6 @@ fn sys_read(fd: u64, ptr: u64, len: u64) -> SysResult {
     let mut buf = Vec::new();
     buf.try_reserve_exact(len).map_err(|_| ENOMEM)?;
     buf.resize(len, 0);
-    // Never hold the fd table lock across the read: a blocking read on
-    // /dev/cons would stall every other fd operation in this task.
     let file = task::fds().lock().get(fd as _).ok_or(EBADF)?;
     let n = file.read(&mut buf).map_err(|_| EIO)?;
     write_user_bytes(ptr, &buf[..n])?;
@@ -75,20 +87,23 @@ fn sys_read(fd: u64, ptr: u64, len: u64) -> SysResult {
 fn sys_open(path_ptr: u64, path_len: u64, flags: u64) -> SysResult {
     let bytes = copy_user_bytes(path_ptr, path_len)?;
     let s = core::str::from_utf8(&bytes).map_err(|_| EINVAL)?;
-    let path = fs::Path::new(s).map_err(|_| EINVAL)?; // adjust to your Path API
+    let path = fs::Path::new(s).map_err(|_| EINVAL)?;
 
-    let opts = fs::OpenOptions::new();
-    opts.read(flags & of::READ != 0)
-        .write(flags & of::WRITE != 0); // + create/truncate/append if your OpenOptions has them
+    let opts = fs::OpenOptions::new()
+        .read(flags & of::READ != 0)
+        .write(flags & of::WRITE != 0)
+        .append(flags & of::APPEND != 0)
+        .create(flags & of::CREATE != 0)
+        .truncate(flags & of::TRUNC != 0);
 
-    // Resolution must go through the current task's namespace.
+    let path = fs::canonicalize(&path).map_err(|_| ENOENT)?;
     let file = fs::open(&path, opts).map_err(|_| ENOENT)?;
-    let fd = task::fds().lock().insert(file); // lowest free fd; add if missing
+    let fd = task::fds().lock().insert(file);
     Ok(fd as u64)
 }
 
 fn sys_close(fd: u64) -> SysResult {
-    task::fds().lock().remove(fd as _).ok_or(EBADF)?; // add if missing; dropping the Arc closes it
+    task::fds().lock().remove(fd as _).ok_or(EBADF)?;
     Ok(0)
 }
 
@@ -114,49 +129,117 @@ fn sys_spawn(
         return Err(E2BIG);
     }
     let bytes = copy_user_bytes(path_ptr, path_len)?;
-    let s = core::str::from_utf8(&bytes).map_err(|_| EINVAL)?;
-    let path = fs::Path::new(s).map_err(|_| EINVAL)?;
-
-    // Copy into kernel memory before doing anything slow.
     let args = copy_user_bytes(args_ptr, args_len)?;
     if !args.is_empty() && args.last() != Some(&0) {
         return Err(EINVAL); // every argument must be NUL-terminated
     }
+    let s = core::str::from_utf8(&bytes).map_err(|_| EINVAL)?;
+    let path = fs::Path::new(s).map_err(|_| EINVAL)?;
 
     // Read the fdmap (an array of u64 pairs) into kernel memory
     if fdmap_len % 16 != 0 {
         return Err(EINVAL);
     }
     let fdmap_bytes = copy_user_bytes(fdmap_ptr, fdmap_len)?;
-    let fdmap: Vec<(u64, u64)> = fdmap_bytes
-        .chunks_exact(16)
-        .map(|chunk| {
-            let from = u64::from_le_bytes(chunk[0..8].try_into().unwrap());
-            let to = u64::from_le_bytes(chunk[8..16].try_into().unwrap());
-            (from, to)
-        })
-        .collect();
-
-    let fds = task::fds().lock().clone_with_fdmap(&fdmap);
-
-    let file = fs::open(&path, fs::OpenOptions::new().read(true)).map_err(|_| ENOENT)?;
-    let buf = file.read_to_end().map_err(|_| EIO)?;
-    if buf.len() > MAX_ELF {
-        return Err(EFBIG);
+    let mut fdmap = Vec::new();
+    fdmap
+        .try_reserve_exact(fdmap_bytes.len() / 16)
+        .map_err(|_| ENOMEM)?;
+    for chunk in fdmap_bytes.chunks_exact(16) {
+        let from = u64::from_le_bytes(chunk[0..8].try_into().unwrap());
+        let to = u64::from_le_bytes(chunk[8..16].try_into().unwrap());
+        fdmap.push((from, to));
     }
+
+    let fds = {
+        let table = task::fds();
+        let table = table.lock();
+        if fdmap.is_empty() {
+            table.clone()
+        } else {
+            table.clone_with_fdmap(&fdmap)
+        }
+    };
+
+    let buf = read_executable(&path)?;
 
     crate::exec::spawn_elf_with_fds(path.as_str(), fds, Arc::from(buf), args)
         .map(|id| id as u64)
         .map_err(exec_errno)
 }
 
+fn sys_exec(
+    path_ptr: u64,
+    path_len: u64,
+    args_ptr: u64,
+    args_len: u64,
+    frame: &mut TrapFrame,
+) -> SysResult {
+    if path_len > MAX_PATH {
+        return Err(ENAMETOOLONG);
+    }
+    if args_len > MAX_ARGS {
+        return Err(E2BIG);
+    }
+
+    let path_bytes = copy_user_bytes(path_ptr, path_len)?;
+    let args = copy_user_bytes(args_ptr, args_len)?;
+    if !args.is_empty() && args.last() != Some(&0) {
+        return Err(EINVAL);
+    }
+    let path_str = core::str::from_utf8(&path_bytes).map_err(|_| EINVAL)?;
+    let path = fs::Path::new(path_str).map_err(|_| EINVAL)?;
+
+    let image = read_executable(&path)?;
+    let prepared = crate::exec::prepare_elf(&image, &args).map_err(exec_errno)?;
+    drop(image);
+    drop(args);
+
+    let crate::exec::PreparedImage {
+        space,
+        entry_point,
+        stack_pointer,
+    } = prepared;
+    let new_space = Arc::try_new(space).map_err(|_| ENOMEM)?;
+    let old_space = task::replace_current_space(new_space).map_err(|new_space| {
+        drop(new_space);
+        EINVAL
+    })?;
+    drop(old_space);
+
+    frame.replace_user_context(entry_point, stack_pointer);
+    Ok(0)
+}
+
+fn read_executable(path: &fs::Path) -> Result<Vec<u8>, i64> {
+    let path = fs::canonicalize(path).map_err(|_| ENOENT)?;
+    let file = fs::open(&path, fs::OpenOptions::new().read(true)).map_err(|_| ENOENT)?;
+    let mut image = Vec::new();
+    let mut chunk = [0; 512];
+
+    loop {
+        let n = file.read(&mut chunk).map_err(|_| EIO)?;
+        if n == 0 {
+            return Ok(image);
+        }
+        let new_len = image.len().checked_add(n).ok_or(EFBIG)?;
+        if new_len > MAX_ELF {
+            return Err(EFBIG);
+        }
+        image.try_reserve(n).map_err(|_| ENOMEM)?;
+        image.extend_from_slice(&chunk[..n]);
+    }
+}
+
 fn exec_errno(e: crate::exec::ExecError) -> i64 {
     use crate::exec::ExecError::*;
     match e {
+        Elf(galadriel::ElfError::OutOfMemory) => ENOMEM,
         Elf(_) | OutsideUserWindow | WritableExecutable => ENOEXEC,
         LoadFailed => EFAULT,
         Map(_) | NoMemory => ENOMEM,
         ArgsTooBig => E2BIG,
+        ArgsNotTerminated => EINVAL,
     }
 }
 
@@ -279,7 +362,7 @@ fn sys_chdir(path_ptr: u64, path_len: u64) -> SysResult {
     let s = core::str::from_utf8(&bytes).map_err(|_| EINVAL)?;
     let path = fs::Path::new(s).map_err(|_| EINVAL)?;
     task::set_cwd(path);
-    Err(ENOSYS)
+    Ok(0)
 }
 
 fn sys_stat(path_ptr: u64, path_len: u64, stat_ptr: u64) -> SysResult {
@@ -386,6 +469,19 @@ fn sys_fsync(_fd: u64) -> SysResult {
     Ok(0) // TODO: implement fsync when we have a filesystem that supports it
 }
 
+fn sys_rfork(flags: u64, frame: &TrapFrame) -> SysResult {
+    let required = RFPROC | RFFD;
+    if flags & required != required || flags & !(required | RFNS) != 0 {
+        return Err(EINVAL);
+    }
+    let space = task::space().ok_or(EINVAL)?;
+    let child_space = space.try_clone().ok_or(ENOMEM)?;
+    let child_space = Arc::try_new(child_space).map_err(|_| ENOMEM)?;
+    let mut child = *frame;
+    child.rax = 0;
+    task::fork_current(child_space, flags & RFNS == 0, &child).ok_or(ENOMEM)
+}
+
 fn check(ptr: u64, len: u64, write: bool) -> Result<(), i64> {
     if len == 0 {
         return Ok(());
@@ -424,7 +520,11 @@ fn write_user_bytes(ptr: u64, bytes: &[u8]) -> Result<(), i64> {
 }
 
 fn copy_user_bytes(ptr: u64, len: u64) -> Result<Vec<u8>, i64> {
-    Ok(user_slice(ptr, len)?.to_vec())
+    let bytes = user_slice(ptr, len)?;
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(bytes.len()).map_err(|_| ENOMEM)?;
+    copy.extend_from_slice(bytes);
+    Ok(copy)
 }
 
 #[cfg(test)]

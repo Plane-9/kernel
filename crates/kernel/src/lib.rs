@@ -2,7 +2,7 @@
 
 #![no_std]
 #![cfg_attr(not(test), no_main)]
-#![feature(abi_x86_interrupt)]
+#![feature(abi_x86_interrupt, allocator_ext)]
 
 extern crate alloc;
 
@@ -39,10 +39,12 @@ pub fn halt_loop() -> ! {
 }
 
 const ECHO_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/echo");
+const EXEC_FAIL_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/execfail");
 const WX_TEST_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/wxtest");
 const REAP_TEST_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/reaptest");
 const BIN_TABLE: &[(&str, &[u8])] = &[
     ("/bin/echo", ECHO_PROGRAM),
+    ("/bin/execfail", EXEC_FAIL_PROGRAM),
     ("/bin/wxtest", WX_TEST_PROGRAM),
     ("/bin/reaptest", REAP_TEST_PROGRAM),
 ];

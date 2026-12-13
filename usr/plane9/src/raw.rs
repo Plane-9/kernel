@@ -125,6 +125,22 @@ pub fn spawn(path: &str, args: &[&str], fds: &[(u64, u64)]) -> Result<u64> {
     })
 }
 
+#[cfg(feature = "spawn")]
+pub fn exec(path: &str, args: &[&str]) -> Result<()> {
+    let bytes = path.as_bytes();
+    let nul_sep = to_null_separated(args, true);
+    check::<u64>(unsafe {
+        syscall4(
+            sysnum::EXEC,
+            bytes.as_ptr() as u64,
+            bytes.len() as u64,
+            nul_sep.as_ptr() as u64,
+            nul_sep.len() as u64,
+        )
+    })?;
+    Ok(())
+}
+
 pub fn wait(pid: u64, status: Option<&mut i32>, flags: u64) -> Result<u64> {
     let status_ptr = status.map_or(0, |s| s as *mut i32 as u64);
     check(unsafe { syscall3(sysnum::WAIT, pid, status_ptr, flags) })

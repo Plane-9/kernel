@@ -20,6 +20,7 @@ pub enum ElfError {
     EntryNotExecutable,
     HasInterpreter,
     NoLoadableSegments,
+    OutOfMemory,
 }
 
 impl fmt::Display for ElfError {
@@ -43,6 +44,7 @@ impl fmt::Display for ElfError {
             Self::EntryNotExecutable => "entry point is not inside an executable segment",
             Self::HasInterpreter => "dynamic executables (PT_INTERP) are not supported",
             Self::NoLoadableSegments => "no loadable segments",
+            Self::OutOfMemory => "not enough memory to process the ELF",
         };
         f.write_str(msg)
     }

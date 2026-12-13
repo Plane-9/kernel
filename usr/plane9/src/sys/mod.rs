@@ -23,6 +23,11 @@ pub fn spawn(path: &str, args: &[&str], fds: &[(u64, u64)]) -> Result<u64> {
 }
 
 #[cfg(feature = "spawn")]
+pub fn exec(path: &str, args: &[&str]) -> Result<()> {
+    raw::exec(path, args)
+}
+
+#[cfg(feature = "spawn")]
 pub fn wait(pid: u64, flags: u64) -> Result<i32> {
     let mut status = 0;
     raw::wait(pid, Some(&mut status), flags)?;

@@ -1,13 +1,12 @@
 use alloc::{sync::Arc, vec::Vec};
-use galadriel::{ElfError::FileSizeExceedsMemSize, PAGE_SIZE};
-use plane9_fs::Path;
+use galadriel::PAGE_SIZE;
 use x86_64::{
     VirtAddr,
     structures::paging::{Page, PageTableFlags, Size4KiB, mapper::MapToError},
 };
 
 use crate::{
-    arch, fs,
+    arch,
     memory::space::{AddressSpace, USER_BASE, USER_END},
     task::{self, FdTable},
 };
@@ -26,6 +25,7 @@ pub enum ExecError {
     OutsideUserWindow,
     NoMemory,
     ArgsTooBig,
+    ArgsNotTerminated,
 }
 
 impl From<galadriel::ElfError> for ExecError {
@@ -34,34 +34,62 @@ impl From<galadriel::ElfError> for ExecError {
     }
 }
 
-unsafe fn build_stack(top: u64, args: &[u8]) -> u64 {
-    let argc = args.iter().filter(|&&b| b == 0).count() as u64;
-
-    let strings_start = top - args.len() as u64;
-    unsafe {
-        core::ptr::copy_nonoverlapping(args.as_ptr(), strings_start as *mut u8, args.len());
+fn build_stack_image(args: &[u8]) -> Result<(u64, Vec<u8>), ExecError> {
+    if !args.is_empty() && args.last() != Some(&0) {
+        return Err(ExecError::ArgsNotTerminated);
     }
 
-    let mut ptrs = Vec::with_capacity(argc as usize);
-    let mut p = strings_start;
-    for s in args.split(|&b| b == 0).take(argc as usize) {
-        ptrs.push(p);
-        p += s.len() as u64 + 1;
+    let argc = args.iter().filter(|&&b| b == 0).count();
+    let argc_u64 = u64::try_from(argc).map_err(|_| ExecError::ArgsTooBig)?;
+    let args_len = u64::try_from(args.len()).map_err(|_| ExecError::ArgsTooBig)?;
+    let words = argc_u64.checked_add(3).ok_or(ExecError::ArgsTooBig)?;
+    let table_bytes = words.checked_mul(8).ok_or(ExecError::ArgsTooBig)?;
+    let strings_start = USER_STACK_TOP
+        .checked_sub(args_len)
+        .ok_or(ExecError::ArgsTooBig)?;
+    let unaligned_sp = strings_start
+        .checked_sub(table_bytes)
+        .ok_or(ExecError::ArgsTooBig)?;
+    let sp = unaligned_sp & !0xF;
+    let stack_len = usize::try_from(USER_STACK_TOP - sp).map_err(|_| ExecError::ArgsTooBig)?;
+
+    if sp < STACK_BOTTOM || stack_len as u64 > USER_STACK_PAGES * PAGE_SIZE / 2 {
+        return Err(ExecError::ArgsTooBig);
     }
 
-    let words = 1 + argc + 1 + 1;
-    let sp = (strings_start - words * 8) & !0xF;
+    let mut stack = Vec::new();
+    stack
+        .try_reserve_exact(stack_len)
+        .map_err(|_| ExecError::NoMemory)?;
+    stack.resize(stack_len, 0);
 
-    unsafe {
-        let w = sp as *mut u64;
-        w.write(argc);
-        for (i, ptr) in ptrs.iter().enumerate() {
-            w.add(1 + i).write(*ptr);
-        }
-        w.add(1 + argc as usize).write(0); // argv[argc] = NULL
-        w.add(2 + argc as usize).write(0); // envp = NULL
+    stack[..8].copy_from_slice(&argc_u64.to_le_bytes());
+    let strings_offset = usize::try_from(strings_start - sp).map_err(|_| ExecError::ArgsTooBig)?;
+    stack[strings_offset..].copy_from_slice(args);
+
+    let mut arg_start = 0usize;
+    let mut arg_address = strings_start;
+    for index in 0..argc {
+        let arg_end = args[arg_start..]
+            .iter()
+            .position(|&byte| byte == 0)
+            .map(|offset| arg_start + offset)
+            .ok_or(ExecError::ArgsNotTerminated)?;
+        let pointer_offset = 8 + index * 8;
+        stack[pointer_offset..pointer_offset + 8].copy_from_slice(&arg_address.to_le_bytes());
+        let arg_len = arg_end - arg_start;
+        arg_address += arg_len as u64 + 1;
+        arg_start = arg_end + 1;
     }
-    sp
+
+    Ok((sp, stack))
+}
+
+fn write_stack(space: &AddressSpace, stack_pointer: u64, stack: &[u8]) -> Result<(), ExecError> {
+    if !space.load_bytes(stack_pointer, stack) {
+        return Err(ExecError::LoadFailed);
+    }
+    Ok(())
 }
 
 fn segment_flags(seg: &galadriel::Segment<'_>) -> Result<PageTableFlags, ExecError> {
@@ -124,37 +152,37 @@ fn load_elf_space(elf: &galadriel::ProcessedElf) -> Result<AddressSpace, ExecErr
     Ok(space)
 }
 
-pub fn spawn_elf(name: &str, image: Arc<[u8]>, args: Vec<u8>) -> Result<u64, ExecError> {
-    let elf = galadriel::process_elf(&image)?;
+pub(crate) struct PreparedImage {
+    pub space: AddressSpace,
+    pub entry_point: u64,
+    pub stack_pointer: u64,
+}
 
-    let argc = args.iter().filter(|&&b| b == 0).count() as u64;
-    let needed = args.len() as u64 + (3 + argc) * 8 + 16;
-    if needed > USER_STACK_PAGES * PAGE_SIZE / 2 {
-        return Err(ExecError::ArgsTooBig);
-    }
-
+pub(crate) fn prepare_elf(image: &[u8], args: &[u8]) -> Result<PreparedImage, ExecError> {
+    let elf = galadriel::process_elf(image)?;
+    let (stack_pointer, stack) = build_stack_image(args)?;
     let space = load_elf_space(&elf)?;
-    let entry_point = elf.entry_point;
-    drop(elf);
+    write_stack(&space, stack_pointer, &stack)?;
+    Ok(PreparedImage {
+        space,
+        entry_point: elf.entry_point,
+        stack_pointer,
+    })
+}
+
+pub fn spawn_elf(name: &str, image: Arc<[u8]>, args: Vec<u8>) -> Result<u64, ExecError> {
+    let prepared = prepare_elf(&image, &args)?;
     drop(image);
+    drop(args);
+    let PreparedImage {
+        space,
+        entry_point,
+        stack_pointer,
+    } = prepared;
 
-    Ok(task::spawn_user(name, Arc::new(space), move || {
-        let cons_path = Path::root().join("dev").join("cons");
-        let stdin = fs::open(&cons_path, fs::OpenOptions::new().read(true)).unwrap();
-        let stdout = fs::open(&cons_path, fs::OpenOptions::new().write(true)).unwrap();
-        {
-            let fds = task::fds();
-            let mut fds = fds.lock();
-            fds.set(0, stdin);
-            fds.set(1, stdout);
-            fds.dup_to(1, 2);
-        }
-
-        let stack = unsafe { build_stack(USER_STACK_TOP, &args) };
-
-        drop(args);
-
-        unsafe { arch::usermode::enter_user(entry_point, stack) };
+    let space = Arc::try_new(space).map_err(|_| ExecError::NoMemory)?;
+    Ok(task::spawn_user(name, space, move || {
+        unsafe { arch::usermode::enter_user(entry_point, stack_pointer) };
     }))
 }
 
@@ -164,47 +192,56 @@ pub fn spawn_elf_with_fds(
     image: Arc<[u8]>,
     args: Vec<u8>,
 ) -> Result<u64, ExecError> {
-    let elf = galadriel::process_elf(&image)?;
-
-    let argc = args.iter().filter(|&&b| b == 0).count() as u64;
-    let needed = args.len() as u64 + (3 + argc) * 8 + 16;
-    if needed > USER_STACK_PAGES * PAGE_SIZE / 2 {
-        return Err(ExecError::ArgsTooBig);
-    }
-
-    let space = load_elf_space(&elf)?;
-    let entry_point = elf.entry_point;
-    drop(elf);
+    let prepared = prepare_elf(&image, &args)?;
     drop(image);
+    drop(args);
+    let PreparedImage {
+        space,
+        entry_point,
+        stack_pointer,
+    } = prepared;
 
+    let space = Arc::try_new(space).map_err(|_| ExecError::NoMemory)?;
     Ok(task::spawn_user_with_fds(
         name,
-        Arc::new(space),
+        space,
         fds,
-        move || {
-            let cons_path = Path::root().join("dev").join("cons");
-            let stdin = fs::open(&cons_path, fs::OpenOptions::new().read(true)).unwrap();
-            let stdout = fs::open(&cons_path, fs::OpenOptions::new().write(true)).unwrap();
-            {
-                let fds = task::fds();
-                let mut fds = fds.lock();
-                fds.set(0, stdin);
-                fds.set(1, stdout);
-                fds.dup_to(1, 2);
-            }
-
-            let stack = unsafe { build_stack(USER_STACK_TOP, &args) };
-
-            drop(args);
-
-            unsafe { arch::usermode::enter_user(entry_point, stack) };
-        },
+        move || unsafe { arch::usermode::enter_user(entry_point, stack_pointer) },
     ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stack_image_contains_terminated_argv_and_null_envp() {
+        let args = b"program\0one\0";
+        let (sp, stack) = build_stack_image(args).unwrap();
+        let word =
+            |index: usize| u64::from_le_bytes(stack[index * 8..index * 8 + 8].try_into().unwrap());
+        let strings_start = USER_STACK_TOP - args.len() as u64;
+
+        assert_eq!(sp & 0xF, 0);
+        assert_eq!(word(0), 2);
+        assert_eq!(word(1), strings_start);
+        assert_eq!(word(2), strings_start + 8);
+        assert_eq!(word(3), 0);
+        assert_eq!(word(4), 0);
+        assert_eq!(&stack[(strings_start - sp) as usize..], args);
+    }
+
+    #[test]
+    fn stack_image_rejects_unterminated_or_excessive_arguments() {
+        assert!(matches!(
+            build_stack_image(b"missing nul"),
+            Err(ExecError::ArgsNotTerminated)
+        ));
+        assert!(matches!(
+            build_stack_image(&alloc::vec![0; 5000]),
+            Err(ExecError::ArgsTooBig)
+        ));
+    }
 
     #[test]
     fn segment_permissions_are_final_and_never_wx() {

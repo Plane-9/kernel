@@ -186,6 +186,7 @@ pub fn process_elf(data: &[u8]) -> Result<ProcessedElf<'_>> {
             ProgramHeaderType::GnuStack => exec_stack = ph.flags & 1 != 0,
             ProgramHeaderType::Load => {
                 if let Some(seg) = build_segment(data, &ph)? {
+                    segments.try_reserve(1).map_err(|_| ElfError::OutOfMemory)?;
                     segments.push(seg);
                 }
             }

@@ -26,7 +26,7 @@ unsafe impl GlobalAlloc for Allocator {
     }
 }
 
-#[global_allocator]
+#[cfg_attr(not(test), global_allocator)]
 static ALLOCATOR: Allocator = Allocator(LockedHeap::empty());
 
 pub fn init_heap(

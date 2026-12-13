@@ -79,6 +79,16 @@ impl AddressSpace {
     }
 
     pub fn is_user_range_ok(&self, start: u64, len: u64, write: bool) -> bool {
+        if len == 0 {
+            return true;
+        }
+        let Some(end) = start.checked_add(len) else {
+            return false;
+        };
+        if start < USER_BASE || end > USER_END {
+            return false;
+        }
+
         memory::with(|m| {
             let table = unsafe { &mut *m.phys_to_virt(self.pml4).as_mut_ptr() };
             let mapper = unsafe { OffsetPageTable::new(table, m.offset) };

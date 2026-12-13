@@ -67,8 +67,8 @@ fn sys_read(fd: u64, ptr: u64, len: u64) -> SysResult {
 }
 
 fn sys_open(path_ptr: u64, path_len: u64, flags: u64) -> SysResult {
-    let bytes = user_slice(path_ptr, path_len)?;
-    let s = core::str::from_utf8(bytes).map_err(|_| EINVAL)?;
+    let bytes = copy_user_bytes(path_ptr, path_len)?;
+    let s = core::str::from_utf8(&bytes).map_err(|_| EINVAL)?;
     let path = fs::Path::new(s).map_err(|_| EINVAL)?; // adjust to your Path API
 
     let opts = fs::OpenOptions::new();
@@ -107,18 +107,22 @@ fn sys_spawn(
     if path_len > MAX_PATH || args_len > MAX_ARGS {
         return Err(E2BIG);
     }
-    let bytes = user_slice(path_ptr, path_len)?;
-    let s = core::str::from_utf8(bytes).map_err(|_| EINVAL)?;
+    let bytes = copy_user_bytes(path_ptr, path_len)?;
+    let s = core::str::from_utf8(&bytes).map_err(|_| EINVAL)?;
     let path = fs::Path::new(s).map_err(|_| EINVAL)?;
 
     // Copy into kernel memory before doing anything slow.
-    let args = user_slice(args_ptr, args_len)?.to_vec();
+    let args = copy_user_bytes(args_ptr, args_len)?;
     if !args.is_empty() && args.last() != Some(&0) {
         return Err(EINVAL); // every argument must be NUL-terminated
     }
 
     // Read the fdmap (an array of u64 pairs) into kernel memory
-    let fdmap: Vec<(u64, u64)> = user_slice(fdmap_ptr, fdmap_len)?
+    if fdmap_len % 16 != 0 {
+        return Err(EINVAL);
+    }
+    let fdmap_bytes = copy_user_bytes(fdmap_ptr, fdmap_len)?;
+    let fdmap: Vec<(u64, u64)> = fdmap_bytes
         .chunks_exact(16)
         .map(|chunk| {
             let from = u64::from_le_bytes(chunk[0..8].try_into().unwrap());
@@ -149,18 +153,24 @@ fn exec_errno(e: crate::exec::ExecError) -> i64 {
     }
 }
 
-fn sys_wait(pid: u64, _status_ptr: u64, _flags: u64) -> SysResult {
+fn sys_wait(pid: u64, status_ptr: u64, _flags: u64) -> SysResult {
+    if status_ptr != 0 {
+        check(status_ptr, size_of::<i32>() as u64, true)?;
+    }
     let status = task::wait(pid).ok_or(ECHILD)?;
-    Ok(status as u32 as u64)
+    if status_ptr != 0 {
+        user_slice_mut(status_ptr, size_of::<i32>() as u64)?.copy_from_slice(&status.to_le_bytes());
+    }
+    Ok(pid)
 }
 
 fn sys_create(path_ptr: u64, path_len: u64, args_ptr: u64, args_len: u64) -> SysResult {
-    let path_bytes = user_slice(path_ptr, path_len)?;
-    let path_str = core::str::from_utf8(path_bytes).map_err(|_| EINVAL)?;
+    let path_bytes = copy_user_bytes(path_ptr, path_len)?;
+    let path_str = core::str::from_utf8(&path_bytes).map_err(|_| EINVAL)?;
     let path = fs::Path::new(path_str).map_err(|_| EINVAL)?;
 
-    let args_bytes = user_slice(args_ptr, args_len)?;
-    let args_str = core::str::from_utf8(args_bytes).map_err(|_| EINVAL)?;
+    let args_bytes = copy_user_bytes(args_ptr, args_len)?;
+    let args_str = core::str::from_utf8(&args_bytes).map_err(|_| EINVAL)?;
     let args: Vec<&str> = args_str.split('\0').filter(|s| !s.is_empty()).collect();
 
     let kind = args.first().ok_or(EINVAL)?;
@@ -255,9 +265,9 @@ fn sys_pipe(fds_ptr: u64) -> SysResult {
     Ok(0)
 }
 
-fn sys_chdir(_path_ptr: u64, _path_len: u64) -> SysResult {
-    let bytes = user_slice(_path_ptr, _path_len)?;
-    let s = core::str::from_utf8(bytes).map_err(|_| EINVAL)?;
+fn sys_chdir(path_ptr: u64, path_len: u64) -> SysResult {
+    let bytes = copy_user_bytes(path_ptr, path_len)?;
+    let s = core::str::from_utf8(&bytes).map_err(|_| EINVAL)?;
     let path = fs::Path::new(s).map_err(|_| EINVAL)?;
     task::set_cwd(path);
     Err(ENOSYS)
@@ -267,8 +277,8 @@ fn sys_stat(path_ptr: u64, path_len: u64, stat_ptr: u64) -> SysResult {
     if path_len > MAX_PATH {
         return Err(ENAMETOOLONG);
     }
-    let bytes = user_slice(path_ptr, path_len)?;
-    let s = core::str::from_utf8(bytes).map_err(|_| EINVAL)?;
+    let bytes = copy_user_bytes(path_ptr, path_len)?;
+    let s = core::str::from_utf8(&bytes).map_err(|_| EINVAL)?;
     let path = fs::Path::new(s).map_err(|_| EINVAL)?;
 
     let node = fs::resolve(&path).map_err(|_| ENOENT)?;
@@ -326,11 +336,11 @@ fn sys_rename(
     new_path_ptr: u64,
     new_path_len: u64,
 ) -> SysResult {
-    let old_bytes = user_slice(old_path_ptr, old_path_len)?;
-    let old_str = core::str::from_utf8(old_bytes).map_err(|_| EINVAL)?;
+    let old_bytes = copy_user_bytes(old_path_ptr, old_path_len)?;
+    let old_str = core::str::from_utf8(&old_bytes).map_err(|_| EINVAL)?;
     let old_path = fs::Path::new(old_str).map_err(|_| EINVAL)?;
-    let new_bytes = user_slice(new_path_ptr, new_path_len)?;
-    let new_str = core::str::from_utf8(new_bytes).map_err(|_| EINVAL)?;
+    let new_bytes = copy_user_bytes(new_path_ptr, new_path_len)?;
+    let new_str = core::str::from_utf8(&new_bytes).map_err(|_| EINVAL)?;
     let new_path = fs::Path::new(new_str).map_err(|_| EINVAL)?;
 
     match fs::rename(&old_path, &new_path) {
@@ -386,10 +396,48 @@ fn check(ptr: u64, len: u64, write: bool) -> Result<(), i64> {
 
 fn user_slice(ptr: u64, len: u64) -> Result<&'static [u8], i64> {
     check(ptr, len, false)?;
+    if len == 0 {
+        return Ok(&[]);
+    }
     Ok(unsafe { core::slice::from_raw_parts(ptr as *const u8, len as usize) })
 }
 
 fn user_slice_mut(ptr: u64, len: u64) -> Result<&'static mut [u8], i64> {
     check(ptr, len, true)?;
+    if len == 0 {
+        let dangling = core::ptr::NonNull::<u8>::dangling().as_ptr();
+        return Ok(unsafe { core::slice::from_raw_parts_mut(dangling, 0) });
+    }
     Ok(unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, len as usize) })
+}
+
+fn copy_user_bytes(ptr: u64, len: u64) -> Result<Vec<u8>, i64> {
+    Ok(user_slice(ptr, len)?.to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_user_ranges_return_efault() {
+        for (ptr, len) in [
+            (0, 1),
+            (USER_END, 1),
+            (0x0000_8000_0000_0000, 1),
+            (0xffff_8000_0000_0000, 1),
+            (u64::MAX, 1),
+            (USER_BASE, u64::MAX),
+        ] {
+            assert_eq!(check(ptr, len, false), Err(EFAULT));
+            assert_eq!(user_slice(ptr, len).err(), Some(EFAULT));
+            assert_eq!(user_slice_mut(ptr, len).err(), Some(EFAULT));
+        }
+    }
+
+    #[test]
+    fn zero_length_slices_do_not_validate_or_dereference_the_pointer() {
+        assert!(user_slice(u64::MAX, 0).unwrap().is_empty());
+        assert!(user_slice_mut(0x0000_8000_0000_0000, 0).unwrap().is_empty());
+    }
 }

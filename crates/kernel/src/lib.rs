@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #![no_std]
-#![no_main]
+#![cfg_attr(not(test), no_main)]
 #![feature(abi_x86_interrupt)]
 
 extern crate alloc;

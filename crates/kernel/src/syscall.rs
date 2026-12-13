@@ -4,7 +4,7 @@ use plane9_fs::{FileSystemError, NodeData};
 use x86_64::instructions::interrupts;
 
 use crate::{
-    arch::syscall::Regs,
+    arch::syscall::TrapFrame,
     fs::{self, AttachSpec, DIR_PERMS, FILE_PERMS, File, SYMLINK_PERMS},
     memory::space::{USER_BASE, USER_END},
     task::{self, Fd},
@@ -13,7 +13,7 @@ use crate::{
 
 type SysResult = Result<u64, i64>;
 
-pub extern "C" fn dispatch(regs: &mut Regs) {
+pub extern "C" fn dispatch(regs: &mut TrapFrame) {
     interrupts::enable();
     let res: SysResult = match regs.rax {
         sysnum::EXIT => sys_exit(regs[0]),

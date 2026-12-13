@@ -1,7 +1,7 @@
 use core::ops::Index;
 
 #[repr(C)]
-pub struct Regs {
+pub struct TrapFrame {
     pub r15: u64,
     pub r14: u64,
     pub r13: u64,
@@ -17,9 +17,14 @@ pub struct Regs {
     pub rdx: u64,
     pub rcx: u64,
     pub rax: u64,
+    pub rip: u64,
+    pub cs: u64,
+    pub rflags: u64,
+    pub rsp: u64,
+    pub ss: u64,
 }
 
-impl Regs {
+impl TrapFrame {
     pub fn arg(&self, n: usize) -> &u64 {
         match n {
             0 => &self.rdi,
@@ -33,7 +38,7 @@ impl Regs {
     }
 }
 
-impl Index<usize> for Regs {
+impl Index<usize> for TrapFrame {
     type Output = u64;
 
     fn index(&self, index: usize) -> &Self::Output {
@@ -47,7 +52,16 @@ pub extern "C" fn entry() {
         "push rax", "push rcx", "push rdx", "push rsi", "push rdi",
         "push r8", "push r9", "push r10", "push r11",
         "push rbx", "push rbp", "push r12", "push r13", "push r14", "push r15",
-        "cld", // user code may have set DF; Rust assumes it clear
+        "cli",
+        "cld",
+        "pushfq",
+        "pop rax",
+        "btr rax, 8",
+        "btr rax, 9",
+        "btr rax, 10",
+        "btr rax, 18",
+        "push rax",
+        "popfq",
         "mov rdi, rsp",
         "call {dispatch}",
         "pop r15", "pop r14", "pop r13", "pop r12", "pop rbp", "pop rbx",
@@ -56,4 +70,21 @@ pub extern "C" fn entry() {
         "iretq",
         dispatch = sym crate::syscall::dispatch,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trap_frame_matches_register_and_iret_stack_order() {
+        assert_eq!(core::mem::offset_of!(TrapFrame, r15), 0);
+        assert_eq!(core::mem::offset_of!(TrapFrame, rax), 14 * 8);
+        assert_eq!(core::mem::offset_of!(TrapFrame, rip), 15 * 8);
+        assert_eq!(core::mem::offset_of!(TrapFrame, cs), 16 * 8);
+        assert_eq!(core::mem::offset_of!(TrapFrame, rflags), 17 * 8);
+        assert_eq!(core::mem::offset_of!(TrapFrame, rsp), 18 * 8);
+        assert_eq!(core::mem::offset_of!(TrapFrame, ss), 19 * 8);
+        assert_eq!(core::mem::size_of::<TrapFrame>(), 20 * 8);
+    }
 }

@@ -59,11 +59,17 @@ fn sys_write(fd: u64, ptr: u64, len: u64) -> SysResult {
 }
 
 fn sys_read(fd: u64, ptr: u64, len: u64) -> SysResult {
-    let buf = user_slice_mut(ptr, len)?;
+    check(ptr, len, true)?;
+    let len = usize::try_from(len).map_err(|_| EINVAL)?;
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(len).map_err(|_| ENOMEM)?;
+    buf.resize(len, 0);
     // Never hold the fd table lock across the read: a blocking read on
     // /dev/cons would stall every other fd operation in this task.
     let file = task::fds().lock().get(fd as _).ok_or(EBADF)?;
-    file.read(buf).map(|n| n as u64).map_err(|_| EIO)
+    let n = file.read(&mut buf).map_err(|_| EIO)?;
+    write_user_bytes(ptr, &buf[..n])?;
+    Ok(n as u64)
 }
 
 fn sys_open(path_ptr: u64, path_len: u64, flags: u64) -> SysResult {
@@ -147,7 +153,8 @@ fn sys_spawn(
 fn exec_errno(e: crate::exec::ExecError) -> i64 {
     use crate::exec::ExecError::*;
     match e {
-        Elf(_) | OutsideUserWindow => ENOEXEC,
+        Elf(_) | OutsideUserWindow | WritableExecutable => ENOEXEC,
+        LoadFailed => EFAULT,
         Map(_) | NoMemory => ENOMEM,
         ArgsTooBig => E2BIG,
     }
@@ -159,7 +166,7 @@ fn sys_wait(pid: u64, status_ptr: u64, _flags: u64) -> SysResult {
     }
     let status = task::wait(pid).ok_or(ECHILD)?;
     if status_ptr != 0 {
-        user_slice_mut(status_ptr, size_of::<i32>() as u64)?.copy_from_slice(&status.to_le_bytes());
+        write_user_bytes(status_ptr, &status.to_le_bytes())?;
     }
     Ok(pid)
 }
@@ -247,7 +254,7 @@ fn sys_dup2(old_fd: u64, new_fd: u64) -> SysResult {
 }
 
 fn sys_pipe(fds_ptr: u64) -> SysResult {
-    let out = user_slice_mut(fds_ptr, 8)?;
+    check(fds_ptr, 8, true)?;
 
     let (read, write) = File::pipe();
 
@@ -260,8 +267,10 @@ fn sys_pipe(fds_ptr: u64) -> SysResult {
         (r, w)
     };
 
+    let mut out = [0; 8];
     out[0..4].copy_from_slice(&(r as u32).to_le_bytes());
     out[4..8].copy_from_slice(&(w as u32).to_le_bytes());
+    write_user_bytes(fds_ptr, &out)?;
     Ok(0)
 }
 
@@ -301,11 +310,11 @@ fn write_stat(out_ptr: u64, st: &Stat) -> SysResult {
         return Err(EINVAL); // too small to hold even kind
     }
     let n = caller.min(size_of::<Stat>());
-    let out = user_slice_mut(out_ptr, n as u64)?;
+    check(out_ptr, n as u64, true)?;
 
     let bytes =
         unsafe { core::slice::from_raw_parts(st as *const Stat as *const u8, size_of::<Stat>()) };
-    out.copy_from_slice(&bytes[..n]);
+    write_user_bytes(out_ptr, &bytes[..n])?;
     Ok(0)
 }
 
@@ -402,13 +411,16 @@ fn user_slice(ptr: u64, len: u64) -> Result<&'static [u8], i64> {
     Ok(unsafe { core::slice::from_raw_parts(ptr as *const u8, len as usize) })
 }
 
-fn user_slice_mut(ptr: u64, len: u64) -> Result<&'static mut [u8], i64> {
-    check(ptr, len, true)?;
-    if len == 0 {
-        let dangling = core::ptr::NonNull::<u8>::dangling().as_ptr();
-        return Ok(unsafe { core::slice::from_raw_parts_mut(dangling, 0) });
+fn write_user_bytes(ptr: u64, bytes: &[u8]) -> Result<(), i64> {
+    if bytes.is_empty() {
+        return Ok(());
     }
-    Ok(unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, len as usize) })
+    let space = task::space().ok_or(EFAULT)?;
+    if space.write_to_user(ptr, bytes) {
+        Ok(())
+    } else {
+        Err(EFAULT)
+    }
 }
 
 fn copy_user_bytes(ptr: u64, len: u64) -> Result<Vec<u8>, i64> {
@@ -431,13 +443,13 @@ mod tests {
         ] {
             assert_eq!(check(ptr, len, false), Err(EFAULT));
             assert_eq!(user_slice(ptr, len).err(), Some(EFAULT));
-            assert_eq!(user_slice_mut(ptr, len).err(), Some(EFAULT));
+            assert_eq!(check(ptr, len, true), Err(EFAULT));
         }
     }
 
     #[test]
     fn zero_length_slices_do_not_validate_or_dereference_the_pointer() {
         assert!(user_slice(u64::MAX, 0).unwrap().is_empty());
-        assert!(user_slice_mut(0x0000_8000_0000_0000, 0).unwrap().is_empty());
+        assert!(write_user_bytes(0x0000_8000_0000_0000, &[]).is_ok());
     }
 }

@@ -74,6 +74,71 @@ impl AddressSpace {
         })
     }
 
+    pub(crate) fn write_to_user(&self, start: u64, bytes: &[u8]) -> bool {
+        self.copy_bytes(start, bytes, true)
+    }
+
+    /// Populate a new address space before it is scheduled; unlike syscall
+    /// writes, ELF loading is allowed to initialize read-only pages.
+    pub(crate) fn load_bytes(&self, start: u64, bytes: &[u8]) -> bool {
+        self.copy_bytes(start, bytes, false)
+    }
+
+    fn copy_bytes(&self, start: u64, bytes: &[u8], require_writable: bool) -> bool {
+        if bytes.is_empty() {
+            return true;
+        }
+        let Ok(len) = u64::try_from(bytes.len()) else {
+            return false;
+        };
+        let Some(end) = start.checked_add(len) else {
+            return false;
+        };
+        if start < USER_BASE || end > USER_END {
+            return false;
+        }
+
+        memory::with(|m| {
+            let table = unsafe { &mut *m.phys_to_virt(self.pml4).as_mut_ptr() };
+            let mapper = unsafe { OffsetPageTable::new(table, m.offset) };
+            let first = Page::<Size4KiB>::containing_address(VirtAddr::new(start));
+            let last = Page::<Size4KiB>::containing_address(VirtAddr::new(end - 1));
+            if !Page::range_inclusive(first, last).all(|page| {
+                match mapper.translate(page.start_address()) {
+                    TranslateResult::Mapped { flags, .. } => {
+                        flags.contains(PageTableFlags::USER_ACCESSIBLE)
+                            && (!require_writable || flags.contains(PageTableFlags::WRITABLE))
+                    }
+                    _ => false,
+                }
+            }) {
+                return false;
+            }
+
+            let mut copied = 0;
+            while copied < bytes.len() {
+                let address = start + copied as u64;
+                let TranslateResult::Mapped { frame, offset, .. } =
+                    mapper.translate(VirtAddr::new(address))
+                else {
+                    return false;
+                };
+                let page_remaining = (4096 - (address & 4095)) as usize;
+                let count = page_remaining.min(bytes.len() - copied);
+                let destination = m.offset + frame.start_address().as_u64() + offset;
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        bytes.as_ptr().add(copied),
+                        destination.as_mut_ptr(),
+                        count,
+                    );
+                }
+                copied += count;
+            }
+            true
+        })
+    }
+
     pub fn pml4(&self) -> PhysFrame {
         self.pml4
     }

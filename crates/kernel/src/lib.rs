@@ -29,7 +29,6 @@ use crate::{
     fs::Path,
 };
 
-
 pub fn halt_loop() -> ! {
     loop {
         // Halt the CPU until the next interrupt to save power
@@ -40,14 +39,22 @@ pub fn halt_loop() -> ! {
 }
 
 const ECHO_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/echo");
+const WX_TEST_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/wxtest");
 const BIN_TABLE: &[(&str, &[u8])] = &[
     ("/bin/echo", ECHO_PROGRAM),
+    ("/bin/wxtest", WX_TEST_PROGRAM),
 ];
 
 fn load_program(path: &str, data: &[u8]) {
     let path = Path::new(path).expect("invalid path");
-    fs::create(&path, NodeData::File { size: Some(data.len() as u64) }, 0o777)
-        .expect("failed to create file");
+    fs::create(
+        &path,
+        NodeData::File {
+            size: Some(data.len() as u64),
+        },
+        0o777,
+    )
+    .expect("failed to create file");
     fs::write(&path, 0, data).expect("failed to write file");
 }
 
@@ -56,6 +63,7 @@ pub fn main(boot_info: &'static mut BootInfo) {
     // Initialize the Global Descriptor Table (GDT) and Interrupt Descriptor Table (IDT)
     gdt::init();
     interrupts::init(); // Load the IDT and set up the interrupt controller (currently the legacy PIC)
+    arch::enable_page_protections();
 
     let Some(physical_memory_offset) = boot_info.physical_memory_offset.as_ref().copied() else {
         serial_println!(

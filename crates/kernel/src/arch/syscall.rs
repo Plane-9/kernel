@@ -39,7 +39,7 @@ impl Index<usize> for Regs {
     fn index(&self, index: usize) -> &Self::Output {
         self.arg(index)
     }
-} 
+}
 
 #[unsafe(naked)]
 pub extern "C" fn entry() {

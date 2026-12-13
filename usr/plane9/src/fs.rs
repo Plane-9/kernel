@@ -1,8 +1,10 @@
-use plane9_abi::{open_flags as of, sysnum};
+use alloc::{string::String, vec::Vec};
+use plane9_abi::{DirEntry as RawEntry, NAME_MAX, Stat, kind, open_flags as of, whence};
 
 use crate::{
-    error::{Result, check},
-    sys,
+    error::{Error, Result},
+    path::Path,
+    raw,
 };
 
 pub struct OpenOptions {
@@ -68,19 +70,17 @@ impl OpenOptions {
         self.append = append;
         self
     }
+
+    pub fn open<P: AsRef<Path>>(self, path: P) -> Result<File> {
+        let fd = raw::open(path.as_ref().as_str(), self.bits())?;
+        Ok(File::new(fd))
+    }
 }
 
-pub fn open(path: &str, options: OpenOptions) -> Result<File> {
-    let fd = check(unsafe {
-        sys::syscall3(
-            sysnum::OPEN,
-            path.as_ptr() as u64,
-            path.len() as u64,
-            options.bits(),
-        )
-    })?;
-
-    Ok(File::new(fd as u64))
+pub enum SeekFrom {
+    Start(u64),
+    Current(i64),
+    End(i64),
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -93,32 +93,69 @@ impl File {
         Self { fd }
     }
 
+    pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
+        OpenOptions::new().read(true).open(path)
+    }
+
+    pub fn create<P: AsRef<Path>>(path: P) -> Result<Self> {
+        raw::create(path.as_ref().as_str(), &["file"])?;
+        Ok(File::open(path)?)
+    }
+
     pub fn read(&self, buf: &mut [u8]) -> Result<usize> {
-        let n = check(unsafe {
-            sys::syscall3(
-                sysnum::READ,
-                self.fd,
-                buf.as_mut_ptr() as u64,
-                buf.len() as u64,
-            )
-        })?;
-        Ok(n as usize)
+        let n = raw::read(self.fd, buf)?;
+        Ok(n)
+    }
+
+    pub fn read_to_end(&self, buf: &mut Vec<u8>) -> Result<usize> {
+        let mut total = 0;
+        loop {
+            let mut tmp = [0u8; 4096];
+            let n = self.read(&mut tmp)?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            total += n;
+        }
+        Ok(total)
     }
 
     pub fn write(&self, buf: &[u8]) -> Result<usize> {
-        let n = check(unsafe {
-            sys::syscall3(
-                sysnum::WRITE,
-                self.fd,
-                buf.as_ptr() as u64,
-                buf.len() as u64,
-            )
-        })?;
-        Ok(n as usize)
+        let n = raw::write(self.fd, buf)?;
+        Ok(n)
+    }
+
+    pub fn seek(&self, pos: SeekFrom) -> Result<u64> {
+        match pos {
+            SeekFrom::Start(offset) => raw::seek(self.fd, offset as i64, whence::SET),
+            SeekFrom::Current(offset) => raw::seek(self.fd, offset, whence::CUR),
+            SeekFrom::End(offset) => raw::seek(self.fd, offset, whence::END),
+        }
+    }
+
+    pub fn metadata(&self) -> Result<Metadata> {
+        let stat = raw::fstat(self.fd)?;
+        Ok(Metadata(stat))
+    }
+
+    pub fn sync_all(&self) -> Result<()> {
+        raw::fsync(self.fd)
     }
 
     pub fn fd(&self) -> u64 {
         self.fd
+    }
+
+    pub fn close(self) -> Result<()> {
+        raw::close(self.fd)?;
+        Ok(())
+    }
+}
+
+impl Drop for File {
+    fn drop(&mut self) {
+        let _ = raw::close(self.fd);
     }
 }
 
@@ -127,4 +164,181 @@ impl core::fmt::Write for File {
         self.write(s.as_bytes()).map_err(|_| core::fmt::Error)?;
         Ok(())
     }
+}
+
+pub fn read<P: AsRef<Path>>(path: P) -> Result<Vec<u8>> {
+    let file = File::open(path)?;
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf)?;
+    Ok(buf)
+}
+
+pub fn read_to_string<P: AsRef<Path>>(path: P) -> Result<String> {
+    let bytes = read(path)?;
+    String::from_utf8(bytes).map_err(|_| Error::EINVAL)
+}
+
+pub fn write<P: AsRef<Path>>(path: P, buf: &[u8]) -> Result<usize> {
+    let file = File::create(path)?;
+    let n = file.write(buf)?;
+    Ok(n)
+}
+
+pub fn create_dir<P: AsRef<Path>>(path: P) -> Result<()> {
+    raw::create(path.as_ref().as_str(), &["dir"])
+}
+
+pub fn create_dir_all<P: AsRef<Path>>(path: P) -> Result<()> {
+    let path = path.as_ref();
+    if path.as_str().is_empty() {
+        return Err(Error::EINVAL);
+    }
+    let components = path.as_str().split('/');
+    let mut current_path = String::new();
+    for component in components {
+        if component.is_empty() {
+            continue;
+        }
+        current_path.push('/');
+        current_path.push_str(component);
+        match create_dir(&current_path) {
+            Ok(_) => {}
+            Err(Error::EEXIST) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+pub fn symlink<P: AsRef<Path>, L: AsRef<Path>>(path: P, target: L) -> Result<()> {
+    raw::create(path.as_ref().as_str(), &["sym", target.as_ref().as_str()])
+}
+
+pub fn hardlink<P: AsRef<Path>, L: AsRef<Path>>(path: P, target: L) -> Result<()> {
+    raw::create(path.as_ref().as_str(), &["hard", target.as_ref().as_str()])
+}
+
+pub fn remove_file<P: AsRef<Path>>(path: P) -> Result<()> {
+    raw::remove(path.as_ref().as_str())
+}
+pub fn remove_dir<P: AsRef<Path>>(path: P) -> Result<()> {
+    raw::remove(path.as_ref().as_str())
+}
+
+pub fn rename<F: AsRef<Path>, T: AsRef<Path>>(from: F, to: T) -> Result<()> {
+    raw::rename(from.as_ref().as_str(), to.as_ref().as_str())
+}
+
+pub struct ReadDir {
+    file: File,
+    buf: Vec<u8>,
+    pos: usize,
+    done: bool,
+}
+
+pub fn read_dir<P: AsRef<Path>>(path: P) -> Result<ReadDir> {
+    let file = File::open(path)?;
+    Ok(ReadDir {
+        file,
+        buf: Vec::new(),
+        pos: 0,
+        done: false,
+    })
+}
+
+pub struct DirEntry {
+    name: String,
+    kind: u32,
+    size: u64,
+}
+
+impl DirEntry {
+    pub fn file_name(&self) -> &str {
+        &self.name
+    }
+    pub fn is_dir(&self) -> bool {
+        self.kind == kind::DIR
+    }
+    pub fn is_file(&self) -> bool {
+        self.kind == kind::FILE
+    }
+    pub fn is_symlink(&self) -> bool {
+        self.kind == kind::SYMLINK
+    }
+    pub fn len(&self) -> u64 {
+        self.size
+    }
+}
+
+impl Iterator for ReadDir {
+    type Item = Result<DirEntry>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        const REC: usize = core::mem::size_of::<RawEntry>();
+        if self.pos + REC > self.buf.len() {
+            if self.done {
+                return None;
+            }
+            // Refill: read a batch of whole records (16 at a time).
+            self.buf.resize(REC * 16, 0);
+            self.pos = 0;
+            match self.file.read(&mut self.buf) {
+                Ok(0) => {
+                    self.done = true;
+                    self.buf.clear();
+                    return None;
+                }
+                Ok(n) => self.buf.truncate(n),
+                Err(e) => {
+                    self.done = true;
+                    return Some(Err(e));
+                }
+            }
+            if self.buf.len() % REC != 0 {
+                self.done = true;
+                return Some(Err(Error::EINVAL));
+            }
+        }
+        // Copy the record out instead of casting: the Vec's alignment is only 1.
+        let raw: RawEntry =
+            unsafe { core::ptr::read_unaligned(self.buf[self.pos..].as_ptr() as *const RawEntry) };
+        self.pos += REC;
+
+        let len = (raw.name_len as usize).min(NAME_MAX);
+        let name = match core::str::from_utf8(&raw.name[..len]) {
+            Ok(s) => String::from(s),
+            Err(_) => return Some(Err(Error::EINVAL)),
+        };
+        Some(Ok(DirEntry {
+            name,
+            kind: raw.kind,
+            size: raw.size,
+        }))
+    }
+}
+
+pub struct Metadata(Stat);
+
+impl Metadata {
+    pub fn len(&self) -> u64 {
+        self.0.size
+    }
+
+    pub fn is_dir(&self) -> bool {
+        self.0.kind == kind::DIR
+    }
+    pub fn is_file(&self) -> bool {
+        self.0.kind == kind::FILE
+    }
+    pub fn is_symlink(&self) -> bool {
+        self.0.kind == kind::SYMLINK
+    }
+    pub fn is_attachment(&self) -> bool {
+        self.0.kind == kind::ATTACHMENT
+    }
+}
+
+pub fn metadata<P: AsRef<Path>>(path: P) -> Result<Metadata> {
+    let stat = raw::stat(path.as_ref().as_str())?;
+    Ok(Metadata(stat))
 }

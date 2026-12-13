@@ -493,6 +493,9 @@ pub fn exit_with(code: i32) -> ! {
         let s = guard.as_ref().unwrap();
         (s.current, s.tasks[&s.current].parent)
     });
+    // Let wait observe exit only after the user address space has been released.
+    drop(detach_current_space());
+
     // `wait` locks EXITS with interrupts off, so it must never be held preempted.
     without_interrupts(|| {
         let mut exits = EXITS.lock();
@@ -505,6 +508,23 @@ pub fn exit_with(code: i32) -> ! {
     EXITED.wake_all();
     schedule(State::Dead);
     unreachable!()
+}
+
+fn detach_current_space() -> Option<Arc<AddressSpace>> {
+    without_interrupts(|| {
+        let mut guard = SCHEDULER.lock();
+        let scheduler = guard.as_mut().unwrap();
+        let task = scheduler.tasks.get_mut(&scheduler.current).unwrap();
+        let space = task.space.as_ref()?;
+
+        assert_eq!(
+            Cr3::read().0,
+            space.pml4(),
+            "current task address space is not loaded"
+        );
+        unsafe { Cr3::write(memory::kernel_pml4(), Cr3Flags::empty()) };
+        task.space.take()
+    })
 }
 
 /// Blocks until the child `id` exits and returns its code.

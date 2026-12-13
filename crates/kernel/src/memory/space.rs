@@ -65,12 +65,18 @@ impl AddressSpace {
                 | PageTableFlags::WRITABLE
                 | PageTableFlags::USER_ACCESSIBLE;
             let flags = flags | PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE;
-            unsafe {
-                mapper
-                    .map_to_with_table_flags(page, frame, flags, parent, &mut m.frames)?
-                    .ignore()
-            };
-            Ok(())
+            match unsafe {
+                mapper.map_to_with_table_flags(page, frame, flags, parent, &mut m.frames)
+            } {
+                Ok(flush) => {
+                    flush.ignore();
+                    Ok(())
+                }
+                Err(error) => {
+                    unsafe { m.frames.deallocate_frame(frame) };
+                    Err(error)
+                }
+            }
         })
     }
 
@@ -195,5 +201,68 @@ impl AddressSpace {
         }
         h.brk = new;
         Some(new)
+    }
+}
+
+impl Drop for AddressSpace {
+    fn drop(&mut self) {
+        assert_ne!(
+            x86_64::registers::control::Cr3::read().0,
+            self.pml4,
+            "cannot drop the address space loaded in CR3"
+        );
+
+        memory::with(|m| {
+            let pml4: &PageTable = unsafe { &*m.phys_to_virt(self.pml4).as_ptr() };
+            let user_slot = &pml4[USER_SLOT];
+            if !user_slot.is_unused() {
+                assert!(
+                    !user_slot.flags().contains(PageTableFlags::HUGE_PAGE),
+                    "huge page in user PML4 slot"
+                );
+                let pdpt_frame = user_slot.frame().expect("invalid user PML4 entry");
+                let pdpt: &PageTable = unsafe { &*m.phys_to_virt(pdpt_frame).as_ptr() };
+
+                for pdpt_entry in pdpt.iter() {
+                    if pdpt_entry.is_unused() {
+                        continue;
+                    }
+                    assert!(
+                        !pdpt_entry.flags().contains(PageTableFlags::HUGE_PAGE),
+                        "huge page in user PDPT"
+                    );
+                    let pd_frame = pdpt_entry.frame().expect("invalid user PDPT entry");
+                    let pd: &PageTable = unsafe { &*m.phys_to_virt(pd_frame).as_ptr() };
+
+                    for pd_entry in pd.iter() {
+                        if pd_entry.is_unused() {
+                            continue;
+                        }
+                        assert!(
+                            !pd_entry.flags().contains(PageTableFlags::HUGE_PAGE),
+                            "huge page in user PD"
+                        );
+                        let pt_frame = pd_entry.frame().expect("invalid user PD entry");
+                        let pt: &PageTable = unsafe { &*m.phys_to_virt(pt_frame).as_ptr() };
+
+                        for page_entry in pt.iter() {
+                            if !page_entry.is_unused() {
+                                assert!(
+                                    page_entry.flags().contains(PageTableFlags::PRESENT),
+                                    "non-present user page entry"
+                                );
+                                let frame = PhysFrame::containing_address(page_entry.addr());
+                                unsafe { m.frames.deallocate_frame(frame) };
+                            }
+                        }
+                        unsafe { m.frames.deallocate_frame(pt_frame) };
+                    }
+                    unsafe { m.frames.deallocate_frame(pd_frame) };
+                }
+                unsafe { m.frames.deallocate_frame(pdpt_frame) };
+            }
+
+            unsafe { m.frames.deallocate_frame(self.pml4) };
+        });
     }
 }

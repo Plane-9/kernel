@@ -40,9 +40,11 @@ pub fn halt_loop() -> ! {
 
 const ECHO_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/echo");
 const WX_TEST_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/wxtest");
+const REAP_TEST_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/reaptest");
 const BIN_TABLE: &[(&str, &[u8])] = &[
     ("/bin/echo", ECHO_PROGRAM),
     ("/bin/wxtest", WX_TEST_PROGRAM),
+    ("/bin/reaptest", REAP_TEST_PROGRAM),
 ];
 
 fn load_program(path: &str, data: &[u8]) {
@@ -79,7 +81,7 @@ pub fn main(boot_info: &'static mut BootInfo) {
     let phys_mem_offset = VirtAddr::new(physical_memory_offset);
     let mut mapper = unsafe { memory::init(phys_mem_offset) };
     let mut frame_allocator =
-        unsafe { memory::BootInfoFrameAllocator::init(&boot_info.memory_regions) };
+        unsafe { memory::BootInfoFrameAllocator::init(&boot_info.memory_regions, phys_mem_offset) };
 
     memory::heap::init_heap(&mut mapper, &mut frame_allocator).expect("heap initialization failed");
     serial_println!("heap initialized");

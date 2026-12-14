@@ -17,7 +17,6 @@ mod fs;
 mod input;
 mod memory;
 mod rng;
-mod shell;
 mod syscall;
 mod task;
 mod time;
@@ -31,7 +30,6 @@ use crate::{
     arch::{gdt, interrupts},
     drivers::framebuffer::{FontSize, FramebufferWriter},
     fs::Path,
-    shell::Shell,
 };
 
 pub fn halt_loop() -> ! {
@@ -57,6 +55,7 @@ const MKDIR_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/mkdir");
 const PWD_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/pwd");
 const RM_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/rm");
 const TOUCH_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/touch");
+const SLEEP_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/sleep");
 const BIN_TABLE: &[(&str, &[u8])] = &[
     ("/bin/init", INIT_PROGRAM),
     ("/bin/sh", SH_PROGRAM),
@@ -72,6 +71,7 @@ const BIN_TABLE: &[(&str, &[u8])] = &[
     ("/bin/pwd", PWD_PROGRAM),
     ("/bin/rm", RM_PROGRAM),
     ("/bin/touch", TOUCH_PROGRAM),
+    ("/bin/sleep", SLEEP_PROGRAM),
 ];
 
 fn load_program(path: &str, data: &[u8]) {
@@ -134,36 +134,6 @@ pub fn main(boot_info: &'static mut BootInfo) {
     for (path, program) in BIN_TABLE {
         load_program(path, program);
     }
-
-    // task::spawn("init", || {
-    //     let fds = task::fds();
-
-    //     let std_path = Path::new("/dev/cons").expect("cons path invalid");
-
-    //     let stdin = match fs::open(&std_path, fs::OpenOptions::new().read(true)) {
-    //         Ok(file) => file,
-    //         Err(err) => {
-    //             serial_println!("Failed to open stdin: {}", err);
-    //             return;
-    //         }
-    //     };
-    //     let stdout = match fs::open(&std_path, fs::OpenOptions::new().write(true)) {
-    //         Ok(file) => file,
-    //         Err(err) => {
-    //             serial_println!("Failed to open stdout: {}", err);
-    //             return;
-    //         }
-    //     };
-
-    //     {
-    //         let mut fds = fds.lock();
-    //         fds.insert(stdin);
-    //         fds.insert(stdout);
-    //         fds.dup_to(1, 2);
-    //     }
-
-    //     shell::Shell::new().expect("Failed to create shell").run();
-    // });
 
     let image = Arc::from(INIT_PROGRAM);
     let args = b"init\0";

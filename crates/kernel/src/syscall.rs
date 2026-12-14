@@ -343,8 +343,17 @@ fn sys_create(path_ptr: u64, path_len: u64, args_ptr: u64, args_len: u64) -> Sys
     }
 }
 
-fn sys_remove(_path_ptr: u64, _path_len: u64) -> SysResult {
-    Err(ENOSYS)
+fn sys_remove(path_ptr: u64, path_len: u64) -> SysResult {
+    let path_bytes = copy_user_bytes(path_ptr, path_len)?;
+    let path_str = core::str::from_utf8(&path_bytes).map_err(|_| EINVAL)?;
+    let path = fs::Path::new(path_str).map_err(|_| EINVAL)?;
+
+    fs::remove(&path).map_err(|e| match e {
+        FileSystemError::NotFound => ENOENT,
+        FileSystemError::NotEmpty => ENOTEMPTY,
+        _ => EIO,
+    })?;
+    Ok(0)
 }
 
 fn sys_seek(fd: u64, offset: u64, whence: u64) -> SysResult {

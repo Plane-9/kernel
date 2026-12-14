@@ -9,6 +9,13 @@
         "usr/programs/xxd/Cargo.toml",
         "usr/programs/tail/Cargo.toml",
         "usr/programs/head/Cargo.toml",
+        "usr/programs/rm/Cargo.toml",
+        "usr/programs/pwd/Cargo.toml",
+        "usr/programs/clear/Cargo.toml",
+        "usr/programs/touch/Cargo.toml",
+        "usr/programs/mkdir/Cargo.toml",
+        "usr/programs/help/Cargo.toml",
+        "usr/programs/sleep/Cargo.toml",
     ],
     "rust-analyzer.cargo.extraArgs": [
         "-Z",

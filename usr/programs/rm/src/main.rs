@@ -1,7 +1,11 @@
+
 #![no_std]
 #![no_main]
 
 extern crate alloc;
+
+use alloc::format;
+
 use plane9::{
     entry, fs,
     path::{self, PathBuf},
@@ -10,38 +14,97 @@ use plane9::{
 
 entry!(main);
 
-fn delete_folder_recurssive(path: &PathBuf) {
-    let dirs = fs::read_dir(path);
-    if dirs.iter().count() == 0 {
-        return;
-    }
-    delete_folder_recurssive(path);
-    if fs::metadata(path).unwrap().is_file() {
-        fs::remove_file(path).expect("failed to remove file");
-    } else if fs::metadata(path).unwrap().is_dir() {
-        fs::remove_dir(path).expect("failed to remove dir");
-    } else if fs::metadata(path).unwrap().is_symlink() {
-        fs::remove_file(path).expect("failed to remove symlink");
-    } else if fs::metadata(path).unwrap().is_attachment() {
-        fs::remove_file(path).expect("failed to remove attachment");
+fn remove_path(path: &PathBuf, recursive: bool) {
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(_) => {
+            println!("rm: cannot access path");
+            return;
+        }
+    };
+
+    if metadata.is_symlink()
+        || metadata.is_file()
+        || metadata.is_attachment()
+    {
+        if fs::remove_file(path).is_err() {
+            println!("rm: cannot remove file");
+        }
+    } else if metadata.is_dir() {
+        if recursive {
+            let mut entries = match fs::read_dir(path) {
+                Ok(entries) => entries,
+                Err(_) => {
+                    println!("rm: cannot read directory");
+                    return;
+                }
+            };
+
+            while let Some(entry) = entries.next() {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(_) => {
+                        println!("rm: failed to read directory entry");
+                        continue;
+                    }
+                };
+
+                let name = entry.file_name();
+
+                // Ignore special directory entries.
+                if name == "." || name == ".." {
+                    continue;
+                }
+
+                let child = path::absolute(
+                    format!("{}/{}", path.display(), name)
+                );
+
+                match child {
+                    Ok(child) => remove_path(&child, true),
+                    Err(_) => println!("rm: invalid child path"),
+                }
+            }
+        }
+
+        if let Err(error) = fs::remove_dir(path) {
+            println!("rm: cannot remove directory: {:?}", error);
+        }
+    } else {
+        println!("rm: unsupported file type");
     }
 }
 
 fn main() {
-    let args = plane9::env::args().filter(|arg| *arg != "-r");
-    let contains_flag_r = plane9::env::args().filter(|arg| *arg == "-r").count() > 0;
+    let mut recursive = false;
+    let mut paths = alloc::vec::Vec::new();
 
-    for arg in args.skip(1) {
-        let path = path::absolute(arg).expect("It's all fucker up");
-        let exists = path.exists();
-        if !exists {
-            println!("file/folder not found");
-            break;
+    for arg in plane9::env::args().skip(1) {
+        match arg {
+            "-r" | "-R" | "--recursive" => recursive = true,
+            _ => paths.push(arg),
         }
-        if !contains_flag_r {
-            fs::remove_dir(path).expect("rm: could not delete the file");
-        } else {
-            delete_folder_recurssive(&path);
+    }
+
+    if paths.is_empty() {
+        println!("rm: missing operand");
+        return;
+    }
+
+    for arg in paths {
+        let path = match path::absolute(arg) {
+            Ok(path) => path,
+            Err(_) => {
+                println!("rm: invalid path");
+                continue;
+            }
+        };
+
+        if !path.exists() {
+            println!("rm: cannot remove: file or directory not found");
+            continue;
         }
+
+        remove_path(&path, recursive);
     }
 }

@@ -1,4 +1,10 @@
 {
+    "rust-analyzer.linkedProjects": [
+        "Cargo.toml",
+        "usr/programs/init/Cargo.toml",
+        "usr/programs/sh/Cargo.toml",
+        "usr/programs/echo/Cargo.toml",
+    ],
     "rust-analyzer.cargo.extraArgs": [
         "-Z",
         "bindeps"

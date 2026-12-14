@@ -19,6 +19,8 @@ pub enum AnsiAction {
     None,
     Print(char),
     Sgr,
+    EraseDisplay(u16),
+    CursorPosition(u16, u16),
 }
 
 /// ANSI escape sequence parser.
@@ -105,6 +107,31 @@ impl AnsiParser {
                             AnsiAction::None
                         } else {
                             AnsiAction::Sgr
+                        }
+                    }
+
+                    'J' => {
+                        self.push_param();
+                        self.state = AnsiState::Ground;
+
+                        if self.invalid {
+                            AnsiAction::None
+                        } else {
+                            AnsiAction::EraseDisplay(self.params[0])
+                        }
+                    }
+
+                    'H' | 'f' => {
+                        self.push_param();
+                        self.state = AnsiState::Ground;
+
+                        if self.invalid {
+                            AnsiAction::None
+                        } else {
+                            let row = self.params.get(0).copied().unwrap_or(1);
+                            let col = self.params.get(1).copied().unwrap_or(1);
+
+                            AnsiAction::CursorPosition(row, col)
                         }
                     }
 

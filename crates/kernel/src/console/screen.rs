@@ -346,6 +346,33 @@ impl ConsoleInner {
                     self.default_background,
                 );
             }
+
+            AnsiAction::EraseDisplay(mode) => {
+                match mode {
+                    0 => {
+                        // Clear from cursor to end of screen.
+                        self.clear_to_end_of_line();
+                        for y in (self.cursor_y + 1)..self.rows {
+                            self.clear_row(y);
+                        }
+                    }
+                    1 => {
+                        // Clear from start of screen to cursor.
+                        for y in 0..self.cursor_y {
+                            self.clear_row(y);
+                        }
+                        self.clear_range(self.cursor_y, 0);
+                    }
+                    2 => {
+                        // Clear entire screen.
+                        self.clear();
+                    }
+                    _ => {}
+                }
+            }
+            AnsiAction::CursorPosition(x, y) => {
+                self.set_cursor_position((x - 1) as usize, (y - 1) as usize);
+            }
         }
     }
 

@@ -51,6 +51,12 @@ const LS_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/ls");
 const TAIL_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/tail");
 const HEAD_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/head");
 const XXD_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/xxd");
+const CLEAR_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/clear");
+const HELP_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/help");
+const MKDIR_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/mkdir");
+const PWD_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/pwd");
+const RM_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/rm");
+const TOUCH_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/touch");
 const BIN_TABLE: &[(&str, &[u8])] = &[
     ("/bin/init", INIT_PROGRAM),
     ("/bin/sh", SH_PROGRAM),
@@ -60,6 +66,12 @@ const BIN_TABLE: &[(&str, &[u8])] = &[
     ("/bin/tail", TAIL_PROGRAM),
     ("/bin/head", HEAD_PROGRAM),
     ("/bin/xxd", XXD_PROGRAM),
+    ("/bin/clear", CLEAR_PROGRAM),
+    ("/bin/help", HELP_PROGRAM),
+    ("/bin/mkdir", MKDIR_PROGRAM),
+    ("/bin/pwd", PWD_PROGRAM),
+    ("/bin/rm", RM_PROGRAM),
+    ("/bin/touch", TOUCH_PROGRAM),
 ];
 
 fn load_program(path: &str, data: &[u8]) {

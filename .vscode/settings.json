@@ -4,6 +4,11 @@
         "usr/programs/init/Cargo.toml",
         "usr/programs/sh/Cargo.toml",
         "usr/programs/echo/Cargo.toml",
+        "usr/programs/cat/Cargo.toml",
+        "usr/programs/ls/Cargo.toml",
+        "usr/programs/xxd/Cargo.toml",
+        "usr/programs/tail/Cargo.toml",
+        "usr/programs/head/Cargo.toml",
     ],
     "rust-analyzer.cargo.extraArgs": [
         "-Z",

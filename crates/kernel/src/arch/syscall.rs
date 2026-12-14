@@ -1,6 +1,8 @@
 use core::ops::Index;
+use crate::arch::gdt;
 
 #[repr(C)]
+#[derive(Clone, Copy, Default)]
 pub struct TrapFrame {
     pub r15: u64,
     pub r14: u64,
@@ -57,6 +59,13 @@ impl TrapFrame {
         self.rflags = 0x202;
         self.rsp = rsp;
     }
+
+    pub fn user(rip: u64, rsp: u64) -> Self {
+        let (cs, ss) = gdt::user_selectors();
+        let mut frame = Self { cs: cs.0 as u64, ss: ss.0 as u64, ..Default::default() };
+        frame.replace_user_context(rip, rsp);
+        frame
+    }
 }
 
 impl Index<usize> for TrapFrame {
@@ -90,6 +99,18 @@ pub extern "C" fn entry() {
         "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rax",
         "iretq",
         dispatch = sym crate::syscall::dispatch,
+    )
+}
+
+/// `switch` returns here with RSP pointing at a new task's TrapFrame.
+#[unsafe(naked)]
+pub unsafe extern "C" fn return_to_user() {
+    core::arch::naked_asm!(
+        "cli",
+        "pop r15", "pop r14", "pop r13", "pop r12", "pop rbp", "pop rbx",
+        "pop r11", "pop r10", "pop r9", "pop r8",
+        "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rax",
+        "iretq",
     )
 }
 

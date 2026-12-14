@@ -37,5 +37,5 @@ pub fn enable_page_protections() {
 
     assert!(Efer::read().contains(EferFlags::NO_EXECUTE_ENABLE));
     assert!(Cr0::read().contains(Cr0Flags::WRITE_PROTECT));
-    crate::serial_println!("page protections: EFER.NXE=1 CR0.WP=1");
+    kinfo!("page protections: EFER.NXE=1 CR0.WP=1");
 }

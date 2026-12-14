@@ -100,8 +100,8 @@ impl Entry {
     fn kind(self) -> NodeKind {
         match self {
             Entry::Root | Entry::Proc(_) | Entry::FdDir(_) | Entry::NsDir(_) => NodeKind::Directory,
-            Entry::Myself | Entry::Fd(..) | Entry::Cwd(_) | Entry::Parent(_) => NodeKind::Symlink,
-            Entry::Ctrl(_) | Entry::Status(_) | Entry::Rule(..) => NodeKind::File,
+            Entry::Myself | Entry::Fd(..) | Entry::Parent(_) => NodeKind::Symlink,
+            Entry::Ctrl(_) | Entry::Status(_) | Entry::Rule(..) | Entry::Cwd(_) => NodeKind::File,
         }
     }
 }
@@ -188,9 +188,6 @@ fn symlink_target(entry: Entry, info: &TaskInfo) -> Result<String> {
     match entry {
         Entry::Myself => Ok(info.id.to_string()),
         Entry::Fd(pid, fd) => fd_target(pid, fd).ok_or(FileSystemError::NotFound),
-        Entry::Cwd(pid) => task::cwd_of(pid)
-            .map(|cwd| cwd.to_string())
-            .ok_or(FileSystemError::NotFound),
         Entry::Parent(_) => info
             .parent
             .map(|p| format!("../{}", p))
@@ -203,6 +200,9 @@ fn symlink_target(entry: Entry, info: &TaskInfo) -> Result<String> {
 fn contents(entry: Entry, info: &TaskInfo) -> Result<String> {
     match entry {
         Entry::Status(_) => Ok(status_text(info)),
+        Entry::Cwd(pid) => task::cwd_of(pid)
+            .map(|cwd| format!("{}\n", cwd))
+            .ok_or(FileSystemError::NotFound),
         Entry::Rule(pid, i) => rule_text(pid, i).ok_or(FileSystemError::NotFound),
         Entry::Ctrl(_) => Err(FileSystemError::PermissionDenied),
         _ => Err(FileSystemError::IsADirectory),

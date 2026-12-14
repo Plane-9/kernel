@@ -1,5 +1,6 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use crate::arch::syscall::{self, TrapFrame};
 use alloc::{
     boxed::Box,
     collections::{BTreeMap, VecDeque},
@@ -328,7 +329,7 @@ pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> u64 {
 pub fn spawn_with(name: &str, share: Share, f: impl FnOnce() + Send + 'static) -> u64 {
     // Copied outside the scheduler lock, which is never taken while holding a resource's.
     let res = resources().fork(share);
-    spawn_task(name, res, None, f)
+    spawn_task(name, res, f)
 }
 
 /// Like `spawn`, with `fds` as the child's open files instead of a copy of the parent's.
@@ -339,30 +340,52 @@ pub fn spawn_with_fds(name: &str, fds: FdTable, f: impl FnOnce() + Send + 'stati
         ns: fork(&parent.ns, false),
         cwd: fork(&parent.cwd, false),
     };
-    spawn_task(name, res, None, f)
+    spawn_task(name, res, f)
 }
 
-fn spawn_task(
+type Stack = (Box<[u8]>, u64, u64); // memory, top, initial rsp
+
+fn new_user_stack(frame: &TrapFrame) -> Option<Stack> {
+    let mut stack = Vec::new();
+    stack.try_reserve_exact(STACK_SIZE).ok()?;
+    stack.resize(STACK_SIZE, 0u8);
+    let mut stack = stack.into_boxed_slice();
+    let top = (stack.as_mut_ptr() as u64 + STACK_SIZE as u64) & !0xf;
+    let frame_ptr = (top - size_of::<TrapFrame>() as u64) as *mut TrapFrame;
+    unsafe { frame_ptr.write(*frame) };
+    let mut sp = frame_ptr as *mut u64;
+    let mut push = |value: u64| unsafe {
+        sp = sp.sub(1);
+        sp.write(value);
+    };
+    push(syscall::return_to_user as *const () as u64);
+    for _ in 0..6 {
+        push(0);
+    }
+    Some((stack, top, sp as u64))
+}
+
+fn insert_task(
     name: &str,
     res: Resources,
     space: Option<Arc<AddressSpace>>,
-    f: impl FnOnce() + Send + 'static,
-) -> u64 {
-    let parent = current();
-    let (stack, top, rsp) = new_stack();
-    let task = Box::new(Task {
+    entry: Option<Box<dyn FnOnce() + Send>>,
+    (stack, top, rsp): Stack,
+) -> Option<u64> {
+    let task = Box::try_new(Task {
         rsp,
         state: State::Ready,
         _stack: Some(stack),
         stack_top: Some(top),
-        entry: Some(Box::new(f)),
-        parent: Some(parent),
+        entry,
+        parent: Some(current()),
         name: String::from(name),
         res,
         killed: false,
         space,
-    });
-    without_interrupts(|| {
+    })
+    .ok()?;
+    Some(without_interrupts(|| {
         let mut guard = SCHEDULER.lock();
         let s = guard.as_mut().unwrap();
         let id = s.next_id;
@@ -371,26 +394,48 @@ fn spawn_task(
         s.ready.push_back(id);
         s.ready.reserve(s.tasks.len());
         id
-    })
+    }))
 }
 
-pub fn spawn_user(name: &str, space: Arc<AddressSpace>, f: impl FnOnce() + Send + 'static) -> u64 {
-    spawn_task(name, resources().fork(Share::default()), Some(space), f)
+fn spawn_task(name: &str, res: Resources, f: impl FnOnce() + Send + 'static) -> u64 {
+    insert_task(name, res, None, Some(Box::new(f)), new_stack()).expect("out of memory")
 }
 
 pub fn spawn_user_with_fds(
     name: &str,
     space: Arc<AddressSpace>,
     fds: FdTable,
-    f: impl FnOnce() + Send + 'static,
-) -> u64 {
+    frame: &TrapFrame,
+) -> Option<u64> {
     let parent = resources();
     let res = Resources {
         fds: Arc::new(Mutex::new(fds)),
         ns: fork(&parent.ns, false),
         cwd: fork(&parent.cwd, false),
     };
-    spawn_task(name, res, Some(space), f)
+    insert_task(name, res, Some(space), None, new_user_stack(frame)?)
+}
+
+pub fn fork_current(space: Arc<AddressSpace>, share_ns: bool, frame: &TrapFrame) -> Option<u64> {
+    let res = resources().fork(Share {
+        fds: false,
+        ns: share_ns,
+        cwd: false,
+    });
+    let name = info(current())?.name;
+    insert_task(&name, res, Some(space), None, new_user_stack(frame)?)
+}
+
+/// Closes this task's files now, so pipe readers see EOF without waiting for reaping.
+fn close_files() {
+    let empty = Arc::new(Mutex::new(FdTable::new()));
+    let old = without_interrupts(|| {
+        let mut guard = SCHEDULER.lock();
+        let s = guard.as_mut().unwrap();
+        let task = s.tasks.get_mut(&s.current).unwrap();
+        core::mem::replace(&mut task.res.fds, empty)
+    });
+    drop(old); // outside the lock: closing can wake tasks
 }
 
 fn schedule(state: State) {
@@ -493,6 +538,7 @@ pub fn exit_with(code: i32) -> ! {
         let s = guard.as_ref().unwrap();
         (s.current, s.tasks[&s.current].parent)
     });
+    close_files();
     // Let wait observe exit only after the user address space has been released.
     drop(detach_current_space());
 

@@ -1,12 +1,14 @@
 use alloc::{sync::Arc, vec::Vec};
 use galadriel::PAGE_SIZE;
+use plane9_fs::Path;
 use x86_64::{
     VirtAddr,
     structures::paging::{Page, PageTableFlags, Size4KiB, mapper::MapToError},
 };
 
 use crate::{
-    arch,
+    arch::syscall::TrapFrame,
+    fs,
     memory::space::{AddressSpace, USER_BASE, USER_END},
     task::{self, FdTable},
 };
@@ -170,20 +172,20 @@ pub(crate) fn prepare_elf(image: &[u8], args: &[u8]) -> Result<PreparedImage, Ex
     })
 }
 
+/// Used by the kernel to start the first process.
 pub fn spawn_elf(name: &str, image: Arc<[u8]>, args: Vec<u8>) -> Result<u64, ExecError> {
-    let prepared = prepare_elf(&image, &args)?;
-    drop(image);
-    drop(args);
-    let PreparedImage {
-        space,
-        entry_point,
-        stack_pointer,
-    } = prepared;
-
-    let space = Arc::try_new(space).map_err(|_| ExecError::NoMemory)?;
-    Ok(task::spawn_user(name, space, move || {
-        unsafe { arch::usermode::enter_user(entry_point, stack_pointer) };
-    }))
+    let cons = Path::root().join("dev").join("cons");
+    let mut fds = FdTable::new();
+    fds.set(
+        0,
+        fs::open(&cons, fs::OpenOptions::new().read(true)).unwrap(),
+    );
+    fds.set(
+        1,
+        fs::open(&cons, fs::OpenOptions::new().write(true)).unwrap(),
+    );
+    fds.dup_to(1, 2);
+    spawn_elf_with_fds(name, fds, image, args)
 }
 
 pub fn spawn_elf_with_fds(
@@ -202,12 +204,8 @@ pub fn spawn_elf_with_fds(
     } = prepared;
 
     let space = Arc::try_new(space).map_err(|_| ExecError::NoMemory)?;
-    Ok(task::spawn_user_with_fds(
-        name,
-        space,
-        fds,
-        move || unsafe { arch::usermode::enter_user(entry_point, stack_pointer) },
-    ))
+    let frame = TrapFrame::user(entry_point, stack_pointer);
+    task::spawn_user_with_fds(name, space, fds, &frame).ok_or(ExecError::NoMemory)
 }
 
 #[cfg(test)]

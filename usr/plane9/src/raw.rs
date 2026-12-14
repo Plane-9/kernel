@@ -267,6 +267,10 @@ pub fn fsync(fd: u64) -> Result<()> {
     Ok(())
 }
 
+pub fn rfork(flags: u64) -> Result<u64> {
+    check(unsafe { syscall3(sysnum::RFORK, flags, 0, 0) })
+}
+
 fn to_null_separated<T: AsRef<str>>(args: &[T], null_terminated: bool) -> alloc::string::String {
     let mut nul_sep = alloc::string::String::new();
     for (i, arg) in args.iter().enumerate() {

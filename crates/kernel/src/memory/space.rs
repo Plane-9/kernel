@@ -7,6 +7,7 @@ use x86_64::{
         mapper::{MapToError, TranslateResult},
     },
 };
+use alloc::vec::Vec;
 
 use crate::memory;
 
@@ -14,6 +15,7 @@ pub const USER_SLOT: usize = 1; // 0x0000_0080_0000_0000..0x0000_0100_0000_0000
 pub const USER_BASE: u64 = (USER_SLOT as u64) << 39;
 pub const USER_END: u64 = USER_BASE + (1 << 39);
 
+#[derive(Clone, Copy)]
 struct Heap {
     start: u64,
     brk: u64,
@@ -201,6 +203,56 @@ impl AddressSpace {
         }
         h.brk = new;
         Some(new)
+    }
+
+    fn user_pages(&self) -> Option<Vec<(u64, PhysFrame, PageTableFlags)>> {
+        memory::with(|m| {
+            let offset = m.offset;
+            let table = |f: PhysFrame| -> &'static PageTable {
+                unsafe { &*(offset + f.start_address().as_u64()).as_ptr() }
+            };
+            let mut pages = Vec::new();
+            let root = &table(self.pml4)[USER_SLOT];
+            if root.is_unused() {
+                return Some(pages);
+            }
+            let pdpt = table(PhysFrame::containing_address(root.addr()));
+            for (i, e) in pdpt.iter().enumerate().filter(|(_, e)| !e.is_unused()) {
+                let pd = table(PhysFrame::containing_address(e.addr()));
+                for (j, e) in pd.iter().enumerate().filter(|(_, e)| !e.is_unused()) {
+                    let pt = table(PhysFrame::containing_address(e.addr()));
+                    for (k, e) in pt.iter().enumerate().filter(|(_, e)| !e.is_unused()) {
+                        let addr = USER_BASE
+                            + ((i as u64) << 30)
+                            + ((j as u64) << 21)
+                            + ((k as u64) << 12);
+                        let frame = PhysFrame::containing_address(e.addr());
+                        pages.try_reserve(1).ok()?;
+                        pages.push((addr, frame, e.flags()));
+                    }
+                }
+            }
+            Some(pages)
+        })
+    }
+
+    /// Deep copy. On failure, dropping `child` frees what was allocated.
+    pub fn try_clone(&self) -> Option<Self> {
+        let pages = self.user_pages()?;
+        let child = Self::new()?;
+        for (addr, frame, flags) in pages {
+            let keep = flags & (PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE);
+            child
+                .map(Page::containing_address(VirtAddr::new(addr)), keep)
+                .ok()?;
+            let src = memory::with(|m| m.phys_to_virt(frame));
+            let bytes = unsafe { core::slice::from_raw_parts(src.as_ptr::<u8>(), 4096) };
+            if !child.load_bytes(addr, bytes) {
+                return None;
+            }
+        }
+        *child.heap.lock() = *self.heap.lock();
+        Some(child)
     }
 }
 

@@ -32,10 +32,6 @@ Install qemu and rustup:
 sudo pacman -Syu --needed rustup qemu-system-x86
 ```
 
-## Building User Programs
-You can use the `scripts/build_user.sh` script to build the user programs. They are located in usr/programs.
-
-
 ## Rust-nightly + Tool-chain
 To do the cross-compilations, it's needed to inform the architecture to which it will be compiled. Rust has the cross-compilation, built-in, so you only need to add the tool-chain(Nix users are silent to this step).
 ```
@@ -44,7 +40,10 @@ rustup component add llvm-tools-preview --toolchain nightly
 rustup target add x86_64-unknown-none --toolchain nightly
 ```
 
-## Compiling
+### Building User Programs
+You can use the `./scripts/build-user.sh` script to build the user programs. They are located in usr/programs.
+
+# Compiling
 For compiling you can simply run ```cargo build``` or ```cargo build --release```.
 
 ## Running

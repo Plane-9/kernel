@@ -1,4 +1,6 @@
-use crate::{fs::File, sys::exit};
+use alloc::{string::String, vec::Vec};
+
+use crate::{error::Result, fs::File, sys::exit};
 
 pub static STDIN: File = File { fd: 0 };
 pub static STDOUT: File = File { fd: 1 };
@@ -18,6 +20,29 @@ impl core::fmt::Write for Stderr {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
         STDERR.write(s.as_bytes()).map_err(|_| core::fmt::Error)?;
         Ok(())
+    }
+}
+
+impl Stdin {
+    pub fn read(&self, buf: &mut [u8]) -> Result<usize> {
+        STDIN.read(buf)
+    }
+
+    pub fn read_line(&self, buf: &mut String) -> Result<usize> {
+        let mut byte = [0u8; 1];
+        let mut total_read = 0;
+        loop {
+            let bytes_read = self.read(&mut byte)?;
+            if bytes_read == 0 {
+                break; // EOF
+            }
+            total_read += bytes_read;
+            if byte[0] == b'\n' {
+                break; // Newline
+            }
+            buf.push(byte[0] as char);
+        }
+        Ok(total_read)
     }
 }
 

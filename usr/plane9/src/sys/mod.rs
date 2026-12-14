@@ -1,3 +1,5 @@
+use plane9_abi::rfork_flags::{RFFD, RFPROC};
+
 use crate::{
     error::{Error, Result},
     raw,
@@ -65,4 +67,12 @@ pub fn deffsp(path: &str, chan_fd: u64) -> Result<()> {
 
 pub fn getpid() -> Result<u64> {
     raw::getpid()
+}
+
+pub fn rfork(flags: u64) -> Result<u64> {
+    raw::rfork(flags)
+}
+
+pub fn fork() -> Result<u64> {
+    rfork(RFPROC | RFFD)
 }

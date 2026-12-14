@@ -84,6 +84,10 @@ impl PathBuf {
     pub fn reserve(&mut self, additional: usize) {
         self.0.reserve(additional);
     }
+
+    pub fn display(&self) -> impl fmt::Display + '_ {
+        &self.0
+    }
 }
 
 impl Default for PathBuf {

@@ -55,6 +55,10 @@ pub mod sysnum {
     pub const MMAP: u64 = 24;
     /// RESERVED
     pub const MUNMAP: u64 = 25;
+    /// RFORK(flags) -> pid
+    pub const RFORK: u64 = 26;
+    /// EXEC(path_ptr, path_len, args_ptr, args_len) -> (-ENOEXEC | noreturn)
+    pub const EXEC: u64 = 27;
 }
 
 pub mod errno {
@@ -91,6 +95,21 @@ pub mod open_flags {
     pub const TRUNC: u64 = 8;
     pub const APPEND: u64 = 16;
     pub const EXCL: u64 = 32;
+}
+
+pub mod wait_flags {
+    pub const NOHANG: u64 = 1;
+}
+
+pub mod rfork_flags {
+    /// Create a new process
+    pub const RFPROC: u64 = 1;
+    /// Copy the parent's FD table
+    pub const RFFD: u64 = 2;
+    /// Copy the parent's NS
+    pub const RFNS: u64 = 4;
+    /// Do not wait for the child
+    pub const RFNOWAIT: u64 = 8;
 }
 
 pub mod whence {

@@ -43,7 +43,11 @@ impl Iterator for Args {
 }
 
 pub fn current_dir() -> PathBuf {
-    PathBuf::from(fs::read_to_string("/proc/self/cwd").expect("failed to read current directory"))
+    PathBuf::from(
+        fs::read_to_string("/proc/self/cwd")
+            .expect("failed to read current directory")
+            .trim_end_matches("\n"),
+    )
 }
 
 pub fn set_current_dir(path: &PathBuf) -> Result<()> {

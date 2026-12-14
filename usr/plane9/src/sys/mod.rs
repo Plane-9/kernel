@@ -1,8 +1,7 @@
 use plane9_abi::rfork_flags::{RFFD, RFPROC};
 
 use crate::{
-    error::{Error, Result},
-    raw,
+    error::{Error, Result}, fs::File, raw,
 };
 
 pub fn exit(code: i32) -> ! {
@@ -45,8 +44,9 @@ pub fn dup2(fd: u64, new_fd: u64) -> Result<()> {
     raw::dup2(fd, new_fd)
 }
 
-pub fn pipe() -> Result<(u64, u64)> {
-    raw::pipe()
+pub fn pipe() -> Result<(File, File)> {
+    let (fdin, fdout) = raw::pipe()?;
+    Ok((File { fd: fdin }, File { fd: fdout }))
 }
 
 pub fn yield_now() -> Result<()> {

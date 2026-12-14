@@ -6,6 +6,8 @@ use alloc::{
     string::{String, ToString},
 };
 
+use crate::fs;
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PathBuf(String);
 
@@ -28,19 +30,19 @@ impl PathBuf {
     }
 
     pub fn push<P: AsRef<Path>>(&mut self, path: P) {
-        if !self.0.is_empty() {
+        let path = path.as_ref().as_str();
+        if path.starts_with('/') {
+            self.0.clear();
+        } else if !self.0.is_empty() && !self.0.ends_with('/') {
             self.0.push('/');
         }
-        self.0.push_str(path.as_ref().as_str());
+        self.0.push_str(path);
     }
 
     pub fn pop(&mut self) -> Option<()> {
-        if let Some(pos) = self.0.rfind('/') {
-            self.0.truncate(pos);
-            Some(())
-        } else {
-            None
-        }
+        let len = self.parent()?.len();
+        self.0.truncate(len);
+        Some(())
     }
 
     pub fn set_file_name(&mut self, file_name: &str) {
@@ -113,6 +115,49 @@ where
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Component<'a> {
+    RootDir,
+    CurDir,
+    ParentDir,
+    Normal(&'a str),
+}
+
+#[derive(Debug, Clone)]
+pub struct Components<'a> {
+    path: &'a str,
+    has_root: bool,
+}
+
+impl<'a> Iterator for Components<'a> {
+    type Item = Component<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if !self.has_root && self.path.starts_with('/') {
+            self.has_root = true;
+            self.path = self.path.trim_start_matches('/');
+            return Some(Component::RootDir);
+        }
+
+        self.path = self.path.trim_start_matches('/');
+
+        if self.path.is_empty() {
+            return None;
+        }
+
+        let end = self.path.find('/').unwrap_or(self.path.len());
+        let component = &self.path[..end];
+
+        self.path = &self.path[end..];
+
+        Some(match component {
+            "." => Component::CurDir,
+            ".." => Component::ParentDir,
+            _ => Component::Normal(component),
+        })
+    }
+}
+
 #[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
 pub struct Path(str);
@@ -142,16 +187,32 @@ impl Path {
         !self.is_absolute()
     }
 
+    pub fn is_file(&self) -> bool {
+        fs::metadata(self).map(|m| m.is_file()).unwrap_or(false)
+    }
+
+    pub fn is_dir(&self) -> bool {
+        fs::metadata(self).map(|m| m.is_dir()).unwrap_or(false)
+    }
+
+    pub fn exists(&self) -> bool {
+        fs::metadata(self).is_ok()
+    }
+
     pub fn has_root(&self) -> bool {
         self.0.starts_with('/')
     }
 
     pub fn parent(&self) -> Option<&Path> {
-        if let Some(pos) = self.0.rfind('/') {
-            Some(Self::new(&self.0[..pos]))
-        } else {
-            None
+        let trimmed = self.0.trim_end_matches('/');
+        if trimmed.is_empty() {
+            return None; // "" or "/"
         }
+        let Some(pos) = trimmed.rfind('/') else {
+            return Some(Self::new(""));
+        };
+        let parent = trimmed[..pos].trim_end_matches('/');
+        Some(Self::new(if parent.is_empty() { "/" } else { parent }))
     }
 
     pub fn file_name(&self) -> Option<&str> {
@@ -202,6 +263,13 @@ impl Path {
         let mut new_path = self.to_path_buf();
         new_path.push(path);
         new_path
+    }
+
+    pub fn components(&self) -> Components<'_> {
+        Components {
+            path: self.as_str(),
+            has_root: false,
+        }
     }
 
     pub fn with_file_name(&self, file_name: &str) -> PathBuf {

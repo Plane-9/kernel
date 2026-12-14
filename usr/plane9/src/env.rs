@@ -50,6 +50,6 @@ pub fn current_dir() -> PathBuf {
     )
 }
 
-pub fn set_current_dir(path: &PathBuf) -> Result<()> {
-    raw::chdir(path.as_str())
+pub fn set_current_dir<P: AsRef<str>>(path: P) -> Result<()> {
+    raw::chdir(path.as_ref())
 }

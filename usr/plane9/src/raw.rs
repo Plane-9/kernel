@@ -196,7 +196,10 @@ pub fn chdir(path: &str) -> Result<()> {
 }
 
 pub fn stat(path: &str) -> Result<Stat> {
-    let mut stat = Stat::default();
+    let mut stat = Stat {
+        struct_size: size_of::<Stat>() as u32,
+        ..Default::default()
+    };
     let bytes = path.as_bytes();
     check::<u64>(unsafe {
         syscall3(
@@ -210,7 +213,10 @@ pub fn stat(path: &str) -> Result<Stat> {
 }
 
 pub fn fstat(fd: u64) -> Result<Stat> {
-    let mut stat = Stat::default();
+    let mut stat = Stat {
+        struct_size: size_of::<Stat>() as u32,
+        ..Default::default()
+    };
     check::<u64>(unsafe { syscall3(sysnum::FSTAT, fd, &mut stat as *mut Stat as u64, 0) })?;
     Ok(stat)
 }

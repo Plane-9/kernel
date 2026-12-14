@@ -265,6 +265,9 @@ impl DirEntry {
     pub fn is_symlink(&self) -> bool {
         self.kind == kind::SYMLINK
     }
+    pub fn is_attachment(&self) -> bool {
+        self.kind == kind::ATTACHMENT
+    }
     pub fn len(&self) -> u64 {
         self.size
     }
@@ -317,6 +320,43 @@ impl Iterator for ReadDir {
     }
 }
 
+pub struct Permissions(u32);
+
+pub struct PermissionsBits {
+    pub read: bool,
+    pub write: bool,
+    pub execute: bool,
+}
+
+impl Permissions {
+    pub fn owner(&self) -> PermissionsBits {
+        let bits = self.0 >> 6;
+        PermissionsBits {
+            read: bits & 0o400 != 0,
+            write: bits & 0o200 != 0,
+            execute: bits & 0o100 != 0,
+        }
+    }
+
+    pub fn group(&self) -> PermissionsBits {
+        let bits = self.0 >> 3;
+        PermissionsBits {
+            read: bits & 0o040 != 0,
+            write: bits & 0o020 != 0,
+            execute: bits & 0o010 != 0,
+        }
+    }
+
+    pub fn other(&self) -> PermissionsBits {
+        let bits = self.0;
+        PermissionsBits {
+            read: bits & 0o004 != 0,
+            write: bits & 0o002 != 0,
+            execute: bits & 0o001 != 0,
+        }
+    }
+}
+
 pub struct Metadata(Stat);
 
 impl Metadata {
@@ -335,6 +375,10 @@ impl Metadata {
     }
     pub fn is_attachment(&self) -> bool {
         self.0.kind == kind::ATTACHMENT
+    }
+
+    pub fn permissions(&self) -> Permissions {
+        Permissions(self.0.mode)
     }
 }
 

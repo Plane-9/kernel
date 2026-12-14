@@ -46,10 +46,18 @@ pub fn halt_loop() -> ! {
 const INIT_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/init");
 const SH_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/sh");
 const ECHO_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/echo");
+const LS_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/ls");
+const TAIL_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/tail");
+const HEAD_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/head");
+const XXD_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/xxd");
 const BIN_TABLE: &[(&str, &[u8])] = &[
     ("/bin/init", INIT_PROGRAM),
     ("/bin/sh", SH_PROGRAM),
     ("/bin/echo", ECHO_PROGRAM),
+    ("/bin/ls", LS_PROGRAM),
+    ("/bin/tail", TAIL_PROGRAM),
+    ("/bin/head", HEAD_PROGRAM),
+    ("/bin/xxd", XXD_PROGRAM),
 ];
 
 fn load_program(path: &str, data: &[u8]) {

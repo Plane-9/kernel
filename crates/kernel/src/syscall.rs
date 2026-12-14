@@ -1,10 +1,6 @@
 use alloc::{string::ToString, sync::Arc, vec::Vec};
 use plane9_abi::{
-    Stat,
-    errno::*,
-    kind, open_flags as of,
-    rfork_flags::{RFFD, RFNS, RFPROC},
-    sysnum, whence,
+    DirEntry, NAME_MAX, Stat, errno::*, kind, open_flags as of, rfork_flags::{RFFD, RFNS, RFPROC}, sysnum, whence,
 };
 use plane9_fs::{FileSystemError, NodeData};
 use x86_64::instructions::interrupts;
@@ -74,14 +70,59 @@ fn sys_write(fd: u64, ptr: u64, len: u64) -> SysResult {
 
 fn sys_read(fd: u64, ptr: u64, len: u64) -> SysResult {
     check(ptr, len, true)?;
+    let file = task::fds().lock().get(fd as _).ok_or(EBADF)?;
+
+    if let Some(node) = file.node()
+        && matches!(fs::stat_for(node).map(|m| m.kind), Ok(NodeData::Directory))
+    {
+        let path = file.path().ok_or(EIO)?;
+        return read_directory(&file, &path, ptr, len);
+    }
+
     let len = usize::try_from(len).map_err(|_| EINVAL)?;
     let mut buf = Vec::new();
     buf.try_reserve_exact(len).map_err(|_| ENOMEM)?;
     buf.resize(len, 0);
-    let file = task::fds().lock().get(fd as _).ok_or(EBADF)?;
     let n = file.read(&mut buf).map_err(|_| EIO)?;
     write_user_bytes(ptr, &buf[..n])?;
     Ok(n as u64)
+}
+
+fn read_directory(file: &File, path: &fs::Path, ptr: u64, len: u64) -> SysResult {
+    const SIZE: usize = size_of::<DirEntry>(); // 280
+    let len = usize::try_from(len).map_err(|_| EINVAL)?;
+    if len < SIZE {
+        return Err(EINVAL);
+    }
+
+    // The file offset is always a multiple of SIZE.
+    let offset = file.seek(fs::SeekFrom::Current(0)).map_err(|_| EIO)?;
+    let entries = fs::read_dir(path).map_err(|_| EIO)?;
+
+    let mut out = Vec::new();
+    for entry in entries.iter().skip(offset as usize / SIZE).take(len / SIZE) {
+        let kind = match entry.kind {
+            fs::NodeKind::File => kind::FILE,
+            fs::NodeKind::Directory => kind::DIR,
+            fs::NodeKind::Symlink => kind::SYMLINK,
+            fs::NodeKind::Attachment => kind::ATTACHMENT,
+        };
+        let name = entry.name.as_bytes();
+        let n = name.len().min(NAME_MAX);
+
+        out.try_reserve(SIZE).map_err(|_| ENOMEM)?;
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.extend_from_slice(&(n as u32).to_le_bytes());
+        out.extend_from_slice(&0u64.to_le_bytes()); // size: use STAT
+        out.extend_from_slice(&entry.node.0.to_le_bytes());
+        out.extend_from_slice(&name[..n]);
+        out.resize(out.len() + NAME_MAX + 1 - n, 0);
+    }
+
+    write_user_bytes(ptr, &out)?;
+    file.seek(fs::SeekFrom::Start(offset + out.len() as u64))
+        .map_err(|_| EIO)?;
+    Ok(out.len() as u64)
 }
 
 fn sys_open(path_ptr: u64, path_len: u64, flags: u64) -> SysResult {

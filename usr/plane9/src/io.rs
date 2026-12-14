@@ -46,6 +46,18 @@ impl Stdin {
     }
 }
 
+impl Stdout {
+    pub fn write(&self, buf: &[u8]) -> Result<usize> {
+        STDOUT.write(buf)
+    }
+}
+
+impl Stderr {
+    pub fn write(&self, buf: &[u8]) -> Result<usize> {
+        STDERR.write(buf)
+    }
+}
+
 pub fn _print(args: core::fmt::Arguments) {
     use core::fmt::Write;
     let _ = Stdout.write_fmt(args);

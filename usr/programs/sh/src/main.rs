@@ -3,16 +3,16 @@
 
 extern crate alloc;
 
-mod job;
+mod executor;
 mod lexer;
 mod parser;
 
 use alloc::string::String;
-use plane9::{entry, env, eprintln, io::Stdin, path::PathBuf, print, println};
+use plane9::{entry, env, eprintln, io::Stdin, path::PathBuf, print, sys};
 
 use crate::{
     lexer::{LexError, lex},
-    parser::{Command, List, Parser},
+    parser::{List, Parser},
 };
 
 entry!(main);
@@ -20,74 +20,71 @@ entry!(main);
 fn main() {
     let mut shell = Shell::new();
     shell.run();
+    sys::exit(shell.status);
 }
 
-struct Shell {
-    previous_cwd: PathBuf,
-    cwd: PathBuf,
-    should_exit: bool,
+pub struct Shell {
+    pub previous_cwd: PathBuf,
+    pub cwd: PathBuf,
+    pub should_exit: bool,
+    pub status: i32,
 }
 
 impl Shell {
-    pub fn new() -> Self {
+    fn new() -> Self {
         let cwd = env::current_dir();
-        Self {
-            previous_cwd: cwd.clone(),
-            cwd,
-            should_exit: false,
-        }
+        Self { previous_cwd: cwd.clone(), cwd, should_exit: false, status: 0 }
     }
 
-    pub fn run(&mut self) {
+    fn run(&mut self) {
         while !self.should_exit {
-            self.print_prompt();
-
-            let list = match self.read_line() {
-                Some(list) => list,
-                None => continue,
-            };
+            print!("{}> ", self.cwd.display());
+            if let Some(list) = self.read_list() {
+                self.execute(&list);
+            }
         }
     }
 
-    fn print_prompt(&self) {
-        print!("{}> ", self.cwd.display());
-    }
-
-    fn read_line(&self) -> Option<List> {
+    fn read_list(&mut self) -> Option<List> {
         let mut line = String::new();
-        let tokens;
-        loop {
+        let tokens = loop {
             match Stdin.read_line(&mut line) {
+                Ok(0) => {
+                    // End of input
+                    if !line.is_empty() {
+                        eprintln!("sh: unexpected end of input");
+                        self.status = 2;
+                    }
+                    self.should_exit = true;
+                    return None;
+                }
                 Ok(_) => {}
                 Err(e) => {
                     eprintln!("sh: error reading line: {:?}", e);
-                }
-            }
-            match lex(&line) {
-                Ok(tks) => {
-                    tokens = tks;
-                    break;
-                }
-                Err(LexError::ReadNextLine) => {
-                    line.push('\n');
-                    continue;
-                }
-                Err(e) => {
-                    eprintln!("sh: error: {:?}", e);
                     return None;
                 }
             }
-        }
+            match lex(&line) {
+                Ok(tokens) => break tokens,
+                Err(LexError::ReadNextLine) => {
+                    if !line.ends_with('\n') {
+                        line.push('\n');
+                    }
+                    print!("> ");
+                }
+                Err(e) => {
+                    eprintln!("sh: error: {:?}", e);
+                    self.status = 2;
+                    return None;
+                }
+            }
+        };
 
-        if tokens.is_empty() {
-            return None;
-        }
-
-        let mut parser = Parser::new(tokens);
-        match parser.parse() {
+        match Parser::new(tokens).parse() {
             Ok(list) => Some(list),
             Err(e) => {
-                eprintln!("sh: error: {:?}", e);
+                eprintln!("sh: error: {}", e);
+                self.status = 2;
                 None
             }
         }

@@ -1,0 +1,8 @@
+[package]
+name = "init"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+plane9 = { path = "../../plane9" }
+plane9_abi = { path = "../../plane9_abi" }

@@ -29,6 +29,8 @@ fn main() {
         }
     };
 
+    let disk_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("disk.img");
+
     let mut cmd = Command::new("qemu-system-x86_64");
     // print serial output to the shell
     cmd.arg("-serial").arg("mon:stdio");
@@ -37,6 +39,11 @@ fn main() {
     // enable the guest to exit qemu
     cmd.arg("-device")
         .arg("isa-debug-exit,iobase=0xf4,iosize=0x04");
+    cmd.arg("-drive").arg(format!(
+        "file={},format=raw,if=none,id=hd0",
+        disk_path.display()
+    ));
+    cmd.arg("-device").arg("virtio-blk-pci,drive=hd0");
 
     if uefi {
         let prebuilt =

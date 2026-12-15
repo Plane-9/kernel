@@ -128,8 +128,8 @@ impl AnsiParser {
                         if self.invalid {
                             AnsiAction::None
                         } else {
-                            let row = self.params.get(0).copied().unwrap_or(1);
-                            let col = self.params.get(1).copied().unwrap_or(1);
+                            let row = self.params[0].max(1);
+                            let col = self.params[1].max(1);
 
                             AnsiAction::CursorPosition(row, col)
                         }

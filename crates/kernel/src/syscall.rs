@@ -6,11 +6,7 @@ use plane9_fs::{FileSystemError, NodeData};
 use x86_64::instructions::interrupts;
 
 use crate::{
-    arch::syscall::TrapFrame,
-    fs::{self, AttachSpec, DIR_PERMS, FILE_PERMS, File, SYMLINK_PERMS},
-    memory::space::{USER_BASE, USER_END},
-    task::{self, Fd},
-    time::TICKS_PER_SECOND,
+    arch::syscall::TrapFrame, fs::{self, AttachSpec, DIR_PERMS, FILE_PERMS, File, PathExt, SYMLINK_PERMS}, memory::space::{USER_BASE, USER_END}, task::{self, Fd}, time::TICKS_PER_SECOND,
 };
 
 type SysResult = Result<u64, i64>;
@@ -411,6 +407,9 @@ fn sys_chdir(path_ptr: u64, path_len: u64) -> SysResult {
     let bytes = copy_user_bytes(path_ptr, path_len)?;
     let s = core::str::from_utf8(&bytes).map_err(|_| EINVAL)?;
     let path = fs::Path::new(s).map_err(|_| EINVAL)?;
+    if !path.exists() {
+        return Err(ENOENT);
+    }
     task::set_cwd(path);
     Ok(0)
 }

@@ -3,7 +3,7 @@
 
 extern crate alloc;
 
-use plane9::{entry, sys, println};
+use plane9::{entry, println, sys};
 
 entry!(main);
 

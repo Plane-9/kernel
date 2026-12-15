@@ -213,7 +213,9 @@ fn contents(entry: Entry, info: &TaskInfo) -> Result<String> {
 
 fn control(pid: u64, command: &str) -> Result<()> {
     let mut args = command.trim().split(" ");
-    let Some(command) = args.next() else { return Ok(()) };
+    let Some(command) = args.next() else {
+        return Ok(());
+    };
     let args = args.collect::<Vec<_>>();
 
     match command {

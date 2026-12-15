@@ -4,7 +4,10 @@ use core::{
 };
 use x86_64::instructions::interrupts::{self, without_interrupts};
 
-use crate::{colored, time::{self, TICKS_PER_SECOND}};
+use crate::{
+    colored,
+    time::{self, TICKS_PER_SECOND},
+};
 
 static CONSOLE_READY: AtomicBool = AtomicBool::new(false);
 

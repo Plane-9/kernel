@@ -3,15 +3,13 @@
 
 extern crate alloc;
 
-use alloc::{
-    collections::VecDeque,
-    vec::Vec,
-};
+use alloc::{collections::VecDeque, vec::Vec};
 
 use plane9::{
-    entry, env, println,
-    io::{Stdin, Stdout},
+    entry, env,
     fs::File,
+    io::{Stdin, Stdout},
+    println,
     sys::exit,
 };
 
@@ -150,7 +148,9 @@ fn main() {
             args.lines,
             args.bytes,
             args.from_start,
-        ).is_err() {
+        )
+        .is_err()
+        {
             exit(1);
         }
 
@@ -189,7 +189,9 @@ fn main() {
             args.lines,
             args.bytes,
             args.from_start,
-        ).is_err() {
+        )
+        .is_err()
+        {
             let _ = stdout.write(b"tail: error reading '");
             let _ = stdout.write(path.as_bytes());
             let _ = stdout.write(b"'\n");
@@ -222,43 +224,22 @@ where
     // Byte mode.
     if let Some(count) = bytes {
         if from_start {
-            return copy_from_start(
-                &mut read,
-                stdout,
-                count.saturating_sub(1),
-            );
+            return copy_from_start(&mut read, stdout, count.saturating_sub(1));
         }
 
-        return tail_bytes(
-            &mut read,
-            stdout,
-            count,
-        );
+        return tail_bytes(&mut read, stdout, count);
     }
 
     // Line mode.
     if from_start {
-        return copy_from_start_lines(
-            &mut read,
-            stdout,
-            lines.saturating_sub(1),
-        );
+        return copy_from_start_lines(&mut read, stdout, lines.saturating_sub(1));
     }
 
-    tail_lines(
-        &mut read,
-        stdout,
-        lines,
-        &mut buffer,
-    )
+    tail_lines(&mut read, stdout, lines, &mut buffer)
 }
 
 /// Output the last NUM bytes using a circular buffer.
-fn tail_bytes<R, E>(
-    read: &mut R,
-    stdout: &mut Stdout,
-    count: usize,
-) -> Result<(), ()>
+fn tail_bytes<R, E>(read: &mut R, stdout: &mut Stdout, count: usize) -> Result<(), ()>
 where
     R: FnMut(&mut [u8]) -> Result<usize, E>,
 {
@@ -349,11 +330,7 @@ where
 }
 
 /// Copy everything after skipping NUM bytes.
-fn copy_from_start<R, E>(
-    read: &mut R,
-    stdout: &mut Stdout,
-    mut skip: usize,
-) -> Result<(), ()>
+fn copy_from_start<R, E>(read: &mut R, stdout: &mut Stdout, mut skip: usize) -> Result<(), ()>
 where
     R: FnMut(&mut [u8]) -> Result<usize, E>,
 {
@@ -378,11 +355,7 @@ where
 }
 
 /// Copy everything starting at line NUM.
-fn copy_from_start_lines<R, E>(
-    read: &mut R,
-    stdout: &mut Stdout,
-    mut skip: usize,
-) -> Result<(), ()>
+fn copy_from_start_lines<R, E>(read: &mut R, stdout: &mut Stdout, mut skip: usize) -> Result<(), ()>
 where
     R: FnMut(&mut [u8]) -> Result<usize, E>,
 {

@@ -1,4 +1,3 @@
-
 #![no_std]
 #![no_main]
 
@@ -101,9 +100,7 @@ fn parse_duration(value: &str) -> Option<u64> {
     let mut milliseconds = whole.checked_mul(multiplier)?;
 
     if let Some(fraction) = fraction {
-        if fraction.is_empty()
-            || !fraction.bytes().all(|b| b.is_ascii_digit())
-        {
+        if fraction.is_empty() || !fraction.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
 
@@ -113,9 +110,8 @@ fn parse_duration(value: &str) -> Option<u64> {
         let mut place = multiplier / 10;
 
         for byte in fraction.bytes().take(3) {
-            fractional_ms = fractional_ms.checked_add(
-                ((byte - b'0') as u64).checked_mul(place)?
-            )?;
+            fractional_ms =
+                fractional_ms.checked_add(((byte - b'0') as u64).checked_mul(place)?)?;
 
             place /= 10;
         }

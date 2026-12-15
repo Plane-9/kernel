@@ -6,9 +6,10 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use plane9::{
-    entry, env, println,
-    io::{Stdin, Stdout},
+    entry, env,
     fs::File,
+    io::{Stdin, Stdout},
+    println,
     sys::exit,
 };
 
@@ -140,7 +141,8 @@ pub fn parse<'a>(argv: impl Iterator<Item = &'a str>) -> Args<'a> {
 fn parse_number(value: &str) -> Option<usize> {
     let value = value.trim();
 
-    if let Some(hex) = value.strip_prefix("0x")
+    if let Some(hex) = value
+        .strip_prefix("0x")
         .or_else(|| value.strip_prefix("0X"))
     {
         usize::from_str_radix(hex, 16).ok()
@@ -158,11 +160,7 @@ fn main() {
     if args.files.is_empty() {
         let stdin = Stdin;
 
-        if dump(
-            |buf| stdin.read(buf),
-            &mut stdout,
-            &args,
-        ).is_err() {
+        if dump(|buf| stdin.read(buf), &mut stdout, &args).is_err() {
             exit(1);
         }
 
@@ -184,11 +182,7 @@ fn main() {
             }
         };
 
-        if dump(
-            |buf| file.read(buf),
-            &mut stdout,
-            &args,
-        ).is_err() {
+        if dump(|buf| file.read(buf), &mut stdout, &args).is_err() {
             let _ = stdout.write(b"xxd: error reading '");
             let _ = stdout.write(path.as_bytes());
             let _ = stdout.write(b"'\n");
@@ -203,11 +197,7 @@ fn main() {
 }
 
 /// Read input and produce a hexadecimal dump.
-fn dump<R, E>(
-    mut read: R,
-    stdout: &mut Stdout,
-    args: &Args,
-) -> Result<(), ()>
+fn dump<R, E>(mut read: R, stdout: &mut Stdout, args: &Args) -> Result<(), ()>
 where
     R: FnMut(&mut [u8]) -> Result<usize, E>,
 {
@@ -263,12 +253,7 @@ where
 }
 
 /// Print one hexadecimal dump line.
-fn print_line(
-    stdout: &mut Stdout,
-    data: &[u8],
-    offset: usize,
-    args: &Args,
-) -> Result<(), ()> {
+fn print_line(stdout: &mut Stdout, data: &[u8], offset: usize, args: &Args) -> Result<(), ()> {
     if args.plain {
         for (i, byte) in data.iter().enumerate() {
             if i > 0 && i % args.group == 0 {
@@ -321,28 +306,19 @@ fn print_line(
 }
 
 /// Write a two-digit hexadecimal byte.
-fn write_hex(
-    stdout: &mut Stdout,
-    byte: u8,
-    uppercase: bool,
-) -> Result<usize, ()> {
+fn write_hex(stdout: &mut Stdout, byte: u8, uppercase: bool) -> Result<usize, ()> {
     const LOWER: &[u8; 16] = b"0123456789abcdef";
     const UPPER: &[u8; 16] = b"0123456789ABCDEF";
 
     let digits = if uppercase { UPPER } else { LOWER };
 
-    stdout.write(&[
-        digits[(byte >> 4) as usize],
-        digits[(byte & 0x0f) as usize],
-    ]).map_err(|_| ())
+    stdout
+        .write(&[digits[(byte >> 4) as usize], digits[(byte & 0x0f) as usize]])
+        .map_err(|_| ())
 }
 
 /// Write an eight-digit hexadecimal offset.
-fn write_offset(
-    stdout: &mut Stdout,
-    offset: usize,
-    uppercase: bool,
-) -> Result<(), ()> {
+fn write_offset(stdout: &mut Stdout, offset: usize, uppercase: bool) -> Result<(), ()> {
     const LOWER: &[u8; 16] = b"0123456789abcdef";
     const UPPER: &[u8; 16] = b"0123456789ABCDEF";
 

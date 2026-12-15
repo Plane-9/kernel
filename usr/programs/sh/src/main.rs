@@ -33,7 +33,12 @@ pub struct Shell {
 impl Shell {
     fn new() -> Self {
         let cwd = env::current_dir();
-        Self { previous_cwd: cwd.clone(), cwd, should_exit: false, status: 0 }
+        Self {
+            previous_cwd: cwd.clone(),
+            cwd,
+            should_exit: false,
+            status: 0,
+        }
     }
 
     fn run(&mut self) {

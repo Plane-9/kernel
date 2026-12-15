@@ -1,12 +1,20 @@
 use alloc::{string::ToString, sync::Arc, vec::Vec};
 use plane9_abi::{
-    DirEntry, NAME_MAX, Stat, errno::*, kind, open_flags as of, rfork_flags::{RFFD, RFNS, RFPROC}, sysnum, whence,
+    DirEntry, NAME_MAX, Stat,
+    errno::*,
+    kind, open_flags as of,
+    rfork_flags::{RFFD, RFNS, RFPROC},
+    sysnum, whence,
 };
 use plane9_fs::{FileSystemError, NodeData};
 use x86_64::instructions::interrupts;
 
 use crate::{
-    arch::syscall::TrapFrame, fs::{self, AttachSpec, DIR_PERMS, FILE_PERMS, File, PathExt, SYMLINK_PERMS}, memory::space::{USER_BASE, USER_END}, task::{self, Fd}, time::TICKS_PER_SECOND,
+    arch::syscall::TrapFrame,
+    fs::{self, AttachSpec, DIR_PERMS, FILE_PERMS, File, PathExt, SYMLINK_PERMS},
+    memory::space::{USER_BASE, USER_END},
+    task::{self, Fd},
+    time::TICKS_PER_SECOND,
 };
 
 type SysResult = Result<u64, i64>;

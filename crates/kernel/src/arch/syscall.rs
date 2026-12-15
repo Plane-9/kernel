@@ -1,5 +1,5 @@
-use core::ops::Index;
 use crate::arch::gdt;
+use core::ops::Index;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -62,7 +62,11 @@ impl TrapFrame {
 
     pub fn user(rip: u64, rsp: u64) -> Self {
         let (cs, ss) = gdt::user_selectors();
-        let mut frame = Self { cs: cs.0 as u64, ss: ss.0 as u64, ..Default::default() };
+        let mut frame = Self {
+            cs: cs.0 as u64,
+            ss: ss.0 as u64,
+            ..Default::default()
+        };
         frame.replace_user_context(rip, rsp);
         frame
     }
@@ -106,10 +110,8 @@ pub extern "C" fn entry() {
 #[unsafe(naked)]
 pub unsafe extern "C" fn return_to_user() {
     core::arch::naked_asm!(
-        "cli",
-        "pop r15", "pop r14", "pop r13", "pop r12", "pop rbp", "pop rbx",
-        "pop r11", "pop r10", "pop r9", "pop r8",
-        "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rax",
+        "cli", "pop r15", "pop r14", "pop r13", "pop r12", "pop rbp", "pop rbx", "pop r11",
+        "pop r10", "pop r9", "pop r8", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rax",
         "iretq",
     )
 }

@@ -8,7 +8,9 @@ use std::sync::Mutex;
 use plane9_fs::providers::ramfs::RamFsProvider;
 
 use plane9_fs::{
-    AttachSpec, DirEntry, FileSystemError, FileSystemProvider, Metadata, Namespace, NodeData, NodeId, NodeKind, NsOrdering, NsSource, Path, Permissions, PermissionsBits, Result, RuleSource, StatChanges, Vfs, VfsBuilder,
+    AttachSpec, DirEntry, FileSystemError, FileSystemProvider, Metadata, Namespace, NodeData,
+    NodeId, NodeKind, NsOrdering, NsSource, Path, Permissions, PermissionsBits, Result, RuleSource,
+    StatChanges, Vfs, VfsBuilder,
 };
 
 // ---------------------------------------------------------------------------
@@ -622,7 +624,12 @@ fn ns(vfs: &mut Vfs, rules: &[(NsOrdering, &str, &str)]) -> Namespace {
     for &(ordering, target, source) in rules {
         let target = vfs.locate_target_in(&ns, target).expect(target);
         let source = vfs.locate_in(&ns, source).expect(source);
-        ns.insert(&target, NsSource::Node(source.node), RuleSource::Node(source.path), ordering);
+        ns.insert(
+            &target,
+            NsSource::Node(source.node),
+            RuleSource::Node(source.path),
+            ordering,
+        );
     }
     ns
 }

@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use spin::Mutex;
 use x86_64::{
     VirtAddr,
@@ -7,7 +8,6 @@ use x86_64::{
         mapper::{MapToError, TranslateResult},
     },
 };
-use alloc::vec::Vec;
 
 use crate::memory;
 

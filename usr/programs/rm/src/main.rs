@@ -1,4 +1,3 @@
-
 #![no_std]
 #![no_main]
 
@@ -23,10 +22,7 @@ fn remove_path(path: &PathBuf, recursive: bool) {
         }
     };
 
-    if metadata.is_symlink()
-        || metadata.is_file()
-        || metadata.is_attachment()
-    {
+    if metadata.is_symlink() || metadata.is_file() || metadata.is_attachment() {
         if fs::remove_file(path).is_err() {
             println!("rm: cannot remove file");
         }
@@ -56,9 +52,7 @@ fn remove_path(path: &PathBuf, recursive: bool) {
                     continue;
                 }
 
-                let child = path::absolute(
-                    format!("{}/{}", path.display(), name)
-                );
+                let child = path::absolute(format!("{}/{}", path.display(), name));
 
                 match child {
                     Ok(child) => remove_path(&child, true),

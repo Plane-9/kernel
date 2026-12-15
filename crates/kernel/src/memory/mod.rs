@@ -4,8 +4,12 @@ pub mod space;
 
 use bootloader_api::info::{MemoryRegion, MemoryRegionKind, MemoryRegions};
 use x86_64::{
-    PhysAddr, VirtAddr, instructions::interrupts::without_interrupts, registers::control::Cr3, structures::paging::{
-        FrameAllocator, Mapper, OffsetPageTable, Page, PageSize, PageTable, PageTableFlags, PhysFrame, Size4KiB, Translate,
+    PhysAddr, VirtAddr,
+    instructions::interrupts::without_interrupts,
+    registers::control::Cr3,
+    structures::paging::{
+        FrameAllocator, Mapper, OffsetPageTable, Page, PageSize, PageTable, PageTableFlags,
+        PhysFrame, Size4KiB, Translate,
     },
 };
 

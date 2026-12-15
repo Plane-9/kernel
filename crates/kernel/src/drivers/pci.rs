@@ -1,6 +1,6 @@
 use alloc::vec::Vec;
 use spin::Mutex;
-use x86_64::{instructions::{interrupts::without_interrupts, port::Port}};
+use x86_64::instructions::{interrupts::without_interrupts, port::Port};
 
 /// The two ports are one shared resource, so each access must hold this.
 static LOCK: Mutex<()> = Mutex::new(());
@@ -69,7 +69,13 @@ pub fn scan() -> Vec<PciDevice> {
     for bus in 0..=255u8 {
         for slot in 0..32 {
             for func in 0..8 {
-                let mut dev = PciDevice { bus, slot, func, vendor: 0, device: 0 };
+                let mut dev = PciDevice {
+                    bus,
+                    slot,
+                    func,
+                    vendor: 0,
+                    device: 0,
+                };
                 let id = dev.read(0x00);
                 if id & 0xFFFF == 0xFFFF {
                     if func == 0 {

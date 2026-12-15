@@ -1,7 +1,9 @@
 use plane9_abi::rfork_flags::{RFFD, RFPROC};
 
 use crate::{
-    error::{Error, Result}, fs::File, raw,
+    error::{Error, Result},
+    fs::File,
+    raw,
 };
 
 pub fn exit(code: i32) -> ! {

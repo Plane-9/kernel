@@ -13,10 +13,10 @@
 //! - [`framebuffer`]: pixel output and font rendering.
 
 pub mod framebuffer;
+pub mod pci;
 pub mod pit;
 pub mod ps2_keyboard;
 pub mod serial;
-pub mod pci;
 pub mod virtio;
 
 /// Initializes the drivers that need setup.

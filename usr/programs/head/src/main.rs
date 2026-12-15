@@ -5,9 +5,10 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 use plane9::{
-    entry, env, println,
-    io::{Stdin, Stdout},
+    entry, env,
     fs::File,
+    io::{Stdin, Stdout},
+    println,
     sys::exit,
 };
 
@@ -132,12 +133,7 @@ fn main() {
     if args.files.is_empty() {
         let stdin = Stdin;
 
-        if display(
-            |buf| stdin.read(buf),
-            &mut stdout,
-            args.lines,
-            args.bytes,
-        ).is_err() {
+        if display(|buf| stdin.read(buf), &mut stdout, args.lines, args.bytes).is_err() {
             exit(1);
         }
 
@@ -167,12 +163,7 @@ fn main() {
             }
         };
 
-        if display(
-            |buf| file.read(buf),
-            &mut stdout,
-            args.lines,
-            args.bytes,
-        ).is_err() {
+        if display(|buf| file.read(buf), &mut stdout, args.lines, args.bytes).is_err() {
             let _ = stdout.write(b"head: error reading '");
             let _ = stdout.write(path.as_bytes());
             let _ = stdout.write(b"'\n");

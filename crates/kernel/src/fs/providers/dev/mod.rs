@@ -6,7 +6,11 @@ mod registry;
 
 pub use registry::disk::register_disk;
 
-use alloc::{string::{String, ToString}, sync::Arc, vec::Vec};
+use alloc::{
+    string::{String, ToString},
+    sync::Arc,
+    vec::Vec,
+};
 use plane9_fs::{AttachSpec, Path};
 
 use self::node::DevNode;
@@ -110,7 +114,12 @@ impl FileSystemProvider for DevProvider {
             (NodeData::Directory, Permissions::from_octal(0o755))
         } else {
             let (dev, index) = file(node)?;
-            (NodeData::File { size: dev.size(index) }, dev.perms(index))
+            (
+                NodeData::File {
+                    size: dev.size(index),
+                },
+                dev.perms(index),
+            )
         };
         Ok(Metadata {
             kind,
@@ -147,13 +156,17 @@ impl FileSystemProvider for DevProvider {
             }
             DevNode::Device(id) => {
                 let files = device(id)?.files().ok_or(FileSystemError::NotADirectory)?;
-                out.extend(files.iter().enumerate().skip(cursor as usize).map(
-                    |(index, name)| DirEntry {
-                        name: name.to_string(),
-                        node: DevNode::File(id, index as u32).encode(),
-                        kind: NodeKind::File,
-                    },
-                ));
+                out.extend(
+                    files
+                        .iter()
+                        .enumerate()
+                        .skip(cursor as usize)
+                        .map(|(index, name)| DirEntry {
+                            name: name.to_string(),
+                            node: DevNode::File(id, index as u32).encode(),
+                            kind: NodeKind::File,
+                        }),
+                );
             }
             DevNode::File(..) => {
                 file(node)?;

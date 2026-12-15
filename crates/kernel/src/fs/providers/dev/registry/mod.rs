@@ -1,10 +1,10 @@
 mod cons;
+pub(super) mod disk;
 mod null;
 mod random;
 mod time;
-pub(super) mod disk;
 
-use crate::fs::providers::dev::{node::DevNode, Device};
+use crate::fs::providers::dev::{Device, node::DevNode};
 use alloc::{
     collections::BTreeMap,
     string::{String, ToString},

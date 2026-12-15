@@ -11,7 +11,7 @@ use crate::{
 pub struct Time;
 impl Device for Time {
     /// Reads like a file holding `ticks ticks_per_second\n`; past its end is EOF.
-    fn read(&self, offset: u64, buf: &mut [u8]) -> Result<usize> {
+    fn read(&self, _file: usize, offset: u64, buf: &mut [u8]) -> Result<usize> {
         let now = format!("{} {}\n", ticks(), TICKS_PER_SECOND);
         let Some(rest) = usize::try_from(offset)
             .ok()

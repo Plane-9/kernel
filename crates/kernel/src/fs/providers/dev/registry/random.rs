@@ -11,16 +11,16 @@ use crate::{
 pub struct Random;
 
 impl Device for Random {
-    fn read(&self, _offset: u64, buf: &mut [u8]) -> Result<usize> {
+    fn read(&self, _file: usize, _offset: u64, buf: &mut [u8]) -> Result<usize> {
         rng::fill(buf);
         Ok(buf.len())
     }
 
-    fn write(&self, _offset: u64, buf: &[u8]) -> Result<usize> {
+    fn write(&self, _file: usize, _offset: u64, buf: &[u8]) -> Result<usize> {
         Ok(buf.len())
     }
 
-    fn perms(&self) -> Permissions {
+    fn perms(&self, _file: usize) -> Permissions {
         Permissions::from_octal(0o666)
     }
 }

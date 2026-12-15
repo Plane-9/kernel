@@ -7,10 +7,10 @@ use crate::fs::{
 
 pub struct Null;
 impl Device for Null {
-    fn read(&self, _offset: u64, _buf: &mut [u8]) -> Result<usize> {
+    fn read(&self, _file: usize, _offset: u64, _buf: &mut [u8]) -> Result<usize> {
         Ok(0)
     }
-    fn write(&self, _offset: u64, buf: &[u8]) -> Result<usize> {
+    fn write(&self, _file: usize, _offset: u64, buf: &[u8]) -> Result<usize> {
         Ok(buf.len())
     }
 }

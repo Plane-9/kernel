@@ -52,7 +52,7 @@ impl Cons {
 }
 
 impl Device for Cons {
-    fn read(&self, _offset: u64, buf: &mut [u8]) -> Result<usize> {
+    fn read(&self, _file: usize, _offset: u64, buf: &mut [u8]) -> Result<usize> {
         // Never wait for keys while holding `pending`.
         if self.pending.lock().is_empty() {
             match self.read_line() {
@@ -69,7 +69,7 @@ impl Device for Cons {
         Ok(n)
     }
 
-    fn write(&self, _offset: u64, buf: &[u8]) -> Result<usize> {
+    fn write(&self, _file: usize, _offset: u64, buf: &[u8]) -> Result<usize> {
         print!("{}", String::from_utf8_lossy(buf));
         Ok(buf.len())
     }

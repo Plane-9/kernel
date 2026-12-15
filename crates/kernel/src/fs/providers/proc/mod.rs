@@ -1,6 +1,8 @@
 //! The Process Provider
 //! Attached to /proc: one directory per task, named by its id.
 
+mod attach;
+
 use alloc::{
     format,
     string::{String, ToString},
@@ -210,12 +212,17 @@ fn contents(entry: Entry, info: &TaskInfo) -> Result<String> {
 }
 
 fn control(pid: u64, command: &str) -> Result<()> {
+    let mut args = command.trim().split(" ");
+    let Some(command) = args.next() else { return Ok(()) };
+    let args = args.collect::<Vec<_>>();
+
     match command {
-        "" => Ok(()),
         "dead" => task::kill(pid).map_err(|err| match err {
             KillError::NotFound => FileSystemError::NotFound,
             KillError::Protected => FileSystemError::PermissionDenied,
         }),
+        "attach" => attach::attach(pid, &args),
+        "detach" => attach::detach(pid, &args),
         _ => Err(FileSystemError::InvalidArgument),
     }
 }

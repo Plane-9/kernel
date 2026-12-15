@@ -14,7 +14,7 @@ use alloc::{string::String, sync::Arc, vec::Vec};
 use plane9_fs::providers::ramfs::RamFsProvider;
 
 use crate::{
-    fs::providers::{dev::DeviceProvider, proc::ProcProvider},
+    fs::providers::{dev::DevProvider, proc::ProcProvider},
     task,
 };
 
@@ -33,7 +33,7 @@ fn root_spec() -> AttachSpec {
 pub fn init() -> Result<()> {
     let mut builder = VfsBuilder::new();
     builder.register::<RamFsProvider>("ramfs");
-    builder.register::<DeviceProvider>("dev");
+    builder.register::<DevProvider>("dev");
     builder.register::<ProcProvider>("proc");
     init_with(builder, root_spec())
 }
@@ -92,6 +92,16 @@ pub fn locate(path: &Path) -> Result<Located> {
     };
 
     with_ns(|vfs, ns| vfs.locate_in(ns, path))
+}
+
+pub fn locate_target(ns: &Namespace, path: &Path) -> Result<Located> {
+    let path = if path.starts_with(&Path::root()) {
+        path.clone()
+    } else {
+        task::cwd().join(path.as_str())
+    };
+
+    with_ns(|vfs, _| vfs.locate_target_in(ns, path))
 }
 
 /// The real path: symlinks replaced by their targets, `..` applied to the real parent.
@@ -257,6 +267,15 @@ fn no_changes() -> StatChanges {
         size: None,
         modified: None,
         name: None,
+    }
+}
+
+pub fn absolute(path: &str) -> Result<Path> {
+    if path.starts_with("/") {
+        Ok(Path::new(path)?)
+    } else {
+        let cwd = task::cwd();
+        Ok(cwd.join(path))
     }
 }
 

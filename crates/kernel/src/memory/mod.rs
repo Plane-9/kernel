@@ -1,13 +1,11 @@
+pub mod dma;
 pub mod heap;
 pub mod space;
 
 use bootloader_api::info::{MemoryRegion, MemoryRegionKind, MemoryRegions};
 use x86_64::{
-    PhysAddr, VirtAddr,
-    instructions::interrupts::without_interrupts,
-    registers::control::Cr3,
-    structures::paging::{
-        FrameAllocator, OffsetPageTable, PageSize, PageTable, PhysFrame, Size4KiB,
+    PhysAddr, VirtAddr, instructions::interrupts::without_interrupts, registers::control::Cr3, structures::paging::{
+        FrameAllocator, Mapper, OffsetPageTable, Page, PageSize, PageTable, PageTableFlags, PhysFrame, Size4KiB, Translate,
     },
 };
 
@@ -224,4 +222,36 @@ mod tests {
             assert_eq!(allocator.free_frame_count(), 0);
         }
     }
+}
+
+pub fn map_mmio(paddr: u64, size: usize) {
+    if size == 0 {
+        return;
+    }
+    with(|m| {
+        let table: &mut PageTable = unsafe { &mut *m.phys_to_virt(m.kernel_pml4).as_mut_ptr() };
+        let mut mapper = unsafe { OffsetPageTable::new(table, m.offset) };
+        let flags = PageTableFlags::PRESENT
+            | PageTableFlags::WRITABLE
+            | PageTableFlags::NO_CACHE
+            | PageTableFlags::NO_EXECUTE;
+
+        let first = paddr & !0xFFF;
+        let end = paddr + size as u64;
+        for phys in (first..end).step_by(4096) {
+            let virt = m.offset + phys;
+            // Already covered by the bootloader's mapping (possibly a huge page).
+            if mapper.translate_addr(virt).is_some() {
+                continue;
+            }
+            let page = Page::<Size4KiB>::containing_address(virt);
+            let frame = PhysFrame::containing_address(PhysAddr::new(phys));
+            unsafe {
+                mapper
+                    .map_to(page, frame, flags, &mut m.frames)
+                    .expect("failed to map MMIO")
+                    .flush();
+            }
+        }
+    })
 }

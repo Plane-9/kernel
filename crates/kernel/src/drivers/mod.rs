@@ -16,6 +16,8 @@ pub mod framebuffer;
 pub mod pit;
 pub mod ps2_keyboard;
 pub mod serial;
+pub mod pci;
+pub mod virtio;
 
 /// Initializes the drivers that need setup.
 ///

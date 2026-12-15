@@ -1,21 +1,7 @@
 {
     "rust-analyzer.linkedProjects": [
         "Cargo.toml",
-        "usr/programs/init/Cargo.toml",
-        "usr/programs/sh/Cargo.toml",
-        "usr/programs/echo/Cargo.toml",
-        "usr/programs/cat/Cargo.toml",
-        "usr/programs/ls/Cargo.toml",
-        "usr/programs/xxd/Cargo.toml",
-        "usr/programs/tail/Cargo.toml",
-        "usr/programs/head/Cargo.toml",
-        "usr/programs/rm/Cargo.toml",
-        "usr/programs/pwd/Cargo.toml",
-        "usr/programs/clear/Cargo.toml",
-        "usr/programs/touch/Cargo.toml",
-        "usr/programs/mkdir/Cargo.toml",
-        "usr/programs/help/Cargo.toml",
-        "usr/programs/sleep/Cargo.toml",
+        "usr/Cargo.toml"
     ],
     "rust-analyzer.cargo.extraArgs": [
         "-Z",

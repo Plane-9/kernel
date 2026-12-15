@@ -28,8 +28,12 @@ use x86_64::{VirtAddr, registers::control::Cr3};
 
 use crate::{
     arch::{gdt, interrupts},
-    drivers::framebuffer::{FontSize, FramebufferWriter},
+    drivers::{
+        framebuffer::{FontSize, FramebufferWriter},
+        virtio,
+    },
     fs::Path,
+    memory::dma::reserve_dma,
 };
 
 pub fn halt_loop() -> ! {
@@ -111,21 +115,21 @@ pub fn main(boot_info: &'static mut BootInfo) {
     log::enable_console();
 
     fs::init().expect("VFS initialization failed");
-    kok!("vfs initialized: ramfs at /");
+    kok!("vfs initialized with ramfs at /");
 
-    fs::providers::dev::init().expect("devfs initialization failed");
-    kok!("devfs initialized: /dev");
+    fs::providers::dev::init().expect("dev initialization failed");
+    kok!("dev initialized at /dev");
+
+    virtio::register_all();
 
     drivers::init(); // Program the PIT tick rate before any IRQ can fire
-
     interrupts::enable(); // Enable interrupts **after** the IDT, PIC and drivers are set up
 
     task::init();
 
-    fs::providers::proc::init().expect("procfs initialization failed");
-    kok!("procfs initialized: /proc");
-
     input::spawn_service();
+    fs::providers::proc::init().expect("proc initialization failed");
+    kok!("proc initialized at /proc");
 
     // Load programs on /bin
     let path = Path::root().join("bin");
@@ -156,6 +160,9 @@ fn start_memory(offset: u64, memory_regions: &'static MemoryRegions) {
 
     memory::heap::init_heap(&mut mapper, &mut frame_allocator).expect("heap initialization failed");
     kok!("heap initialized");
+
+    let dma_base = reserve_dma(&mut frame_allocator);
+    virtio::init_dma_pool(dma_base);
 
     memory::init_memory(memory::Memory {
         frames: frame_allocator,

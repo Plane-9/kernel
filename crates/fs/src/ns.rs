@@ -115,7 +115,7 @@ impl Namespace {
         self.insert(target, NsSource::Provider(Arc::new(mount)), shown, ordering);
     }
 
-    fn insert(
+    pub fn insert(
         &mut self,
         target: &Located,
         source: NsSource,

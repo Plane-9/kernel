@@ -24,7 +24,7 @@ use crate::contract::{
     AttachSpec, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData, NodeId,
     NodeKind, Permissions, Result, StatChanges,
 };
-use crate::ns::Namespace;
+use crate::ns::{Namespace, NsSource};
 use crate::path::Path;
 
 /// Maximum number of attachments and symlinks a single resolution may follow.
@@ -53,19 +53,23 @@ pub struct Located {
     pub path: Path,
 }
 
-/// One step of a route: the node the path reached, and what the namespace shows in its place.
+/// One step of a route: the node the path reached, and what is shown in its place.
 struct Level {
     node: Node,
-    /// Tried in order; empty when the namespace voids `node`.
+    /// The members of the union, in lookup order; empty when the namespace voids `node`.
     candidates: Vec<Node>,
 }
 
-impl Level {
-    fn new(ns: &Namespace, node: Node) -> Self {
-        Self {
-            node,
-            candidates: ns.route(&node).to_vec(),
-        }
+/// What a name leads to, before namespace rules.
+enum Found {
+    /// The visible node first, then the directories it merges with. Never empty.
+    Nodes(Vec<Node>),
+    Symlink(String),
+}
+
+fn push_unique(nodes: &mut Vec<Node>, node: Node) {
+    if !nodes.contains(&node) {
+        nodes.push(node);
     }
 }
 
@@ -77,24 +81,12 @@ struct Route {
 }
 
 impl Route {
-    fn new(ns: &Namespace, root: Node) -> Self {
-        Self {
-            levels: vec![Level::new(ns, root)],
-            names: Vec::new(),
-        }
-    }
-
     fn last(&self) -> &Level {
         self.levels.last().expect("route always holds the root")
     }
 
     fn candidates(&self) -> &[Node] {
         &self.last().candidates
-    }
-
-    fn push(&mut self, ns: &Namespace, node: Node, name: &str) {
-        self.levels.push(Level::new(ns, node));
-        self.names.push(name.to_owned());
     }
 
     /// `..`: at the root, stays at the root.
@@ -180,8 +172,7 @@ impl VfsBuilder {
         };
 
         let instance = vfs.get_or_attach(&root)?;
-        let id = vfs.provider(instance)?.root()?;
-        vfs.root = Node { instance, id };
+        vfs.root = vfs.root_of(instance)?;
 
         Ok(vfs)
     }
@@ -198,8 +189,8 @@ pub struct Vfs {
     registry: BTreeMap<String, Constructor>,
     /// Running instances.
     instances: BTreeMap<InstanceId, Arc<dyn FileSystemProvider>>,
-    /// Spec → running instance. Two attachments with the same spec share one instance,
-    /// so the same disk partition is never driven by two providers at once.
+    /// Spec → running instance. Two attachments with the same spec share one instance.
+    /// Namespace provider mounts are not listed here: each has its own instance.
     by_spec: BTreeMap<AttachSpec, InstanceId>,
     next_instance_id: u64,
     root: Node,
@@ -273,7 +264,14 @@ impl Vfs {
 
         // The route records where the lookup came from, so `..` can leave a provider's root
         // and land back in the parent provider without providers knowing about each other.
-        let mut route = Route::new(ns, self.root);
+        let root = self.root;
+        let mut route = Route {
+            levels: vec![Level {
+                node: root,
+                candidates: self.expand(ns, &[root])?,
+            }],
+            names: Vec::new(),
+        };
         let mut redirects = 0;
         self.walk_path(ns, &mut route, path, follow_last, &mut redirects)?;
 
@@ -291,7 +289,7 @@ impl Vfs {
         let mut components = path.split('/').filter(|c| !c.is_empty()).peekable();
 
         while let Some(name) = components.next() {
-            let is_last = components.peek().is_none();
+            let follow = follow_last || components.peek().is_some();
 
             match name {
                 "." => continue,
@@ -306,60 +304,142 @@ impl Vfs {
                 _ => {}
             }
 
-            let (provider, node) = self.walk_candidates(route.candidates(), name)?;
-
-            if is_last && !follow_last {
-                route.push(ns, node, name);
-                continue;
-            }
-
-            match provider.stat(node.id)?.kind {
-                NodeData::Attachment(spec) => {
-                    Self::count_redirect(redirects)?;
-                    let instance = self.get_or_attach(&spec)?;
-                    let id = self.provider(instance)?.root()?;
-                    // Same name in the path, but the node is the attached instance's root.
-                    route.push(ns, Node { instance, id }, name);
+            match self.lookup(route.candidates(), name, follow, redirects)? {
+                Found::Nodes(found) => {
+                    let candidates = self.expand(ns, &found)?;
+                    route.levels.push(Level {
+                        node: found[0],
+                        candidates,
+                    });
+                    route.names.push(name.to_owned());
                 }
-                NodeData::Symlink { target } => {
+                Found::Symlink(target) => {
                     Self::count_redirect(redirects)?;
-                    // Absolute targets start over from `/`; relative ones from the link's directory,
-                    // which is the current top of the route.
+                    // Absolute targets start over from `/`; relative ones from the link's
+                    // directory, which is the current top of the route.
                     if target.starts_with('/') {
                         route.to_root();
                     }
                     self.walk_path(ns, route, &target, true, redirects)?;
                 }
-                NodeData::File { .. } | NodeData::Directory => route.push(ns, node, name),
             }
         }
 
         Ok(())
     }
 
-    /// Walks `name` in the first of `dirs` that has it. Fails with the first candidate's error.
-    fn walk_candidates(
-        &self,
+    /// Looks `name` up in every one of `dirs`. Fails with the first error if none has it.
+    fn lookup(
+        &mut self,
         dirs: &[Node],
         name: &str,
-    ) -> Result<(Arc<dyn FileSystemProvider>, Node)> {
+        follow: bool,
+        redirects: &mut usize,
+    ) -> Result<Found> {
+        let mut found = Vec::new();
         let mut first_err = None;
+
         for dir in dirs {
             let provider = self.provider(dir.instance)?;
-            match provider.walk(dir.id, name) {
-                Ok(id) => {
-                    let node = Node {
-                        instance: dir.instance,
-                        id,
-                    };
-                    return Ok((provider, node));
-                }
+            let id = match provider.walk(dir.id, name) {
+                Ok(id) => id,
                 Err(err) => {
                     first_err.get_or_insert(err);
+                    continue;
+                }
+            };
+            let node = Node {
+                instance: dir.instance,
+                id,
+            };
+
+            match provider.stat(id)?.kind {
+                NodeData::Attachment(_) | NodeData::Symlink { .. }
+                    if !follow && found.is_empty() =>
+                {
+                    return Ok(Found::Nodes(vec![node]));
+                }
+                NodeData::Attachment(spec) => {
+                    Self::count_redirect(redirects)?;
+                    let attached = self
+                        .get_or_attach(&spec)
+                        .and_then(|instance| self.root_of(instance));
+                    match attached {
+                        Ok(root) => push_unique(&mut found, root),
+                        // A broken attachment lower down must not hide what is above it.
+                        Err(err) if found.is_empty() => return Err(err),
+                        Err(_) => {}
+                    }
+                }
+                NodeData::Symlink { target } if found.is_empty() => {
+                    return Ok(Found::Symlink(target));
+                }
+                NodeData::File { .. } if found.is_empty() => {
+                    return Ok(Found::Nodes(vec![node]));
+                }
+                NodeData::Directory => push_unique(&mut found, node),
+                // Files and symlinks under a directory are hidden by it.
+                NodeData::File { .. } | NodeData::Symlink { .. } => {}
+            }
+        }
+
+        if found.is_empty() {
+            Err(first_err.unwrap_or(FileSystemError::NotFound))
+        } else {
+            Ok(Found::Nodes(found))
+        }
+    }
+
+    /// Applies `ns` to `found`. A rule on the visible node covers the whole union:
+    /// its own entry in the rule stands for all of `found`.
+    fn expand(&mut self, ns: &Namespace, found: &[Node]) -> Result<Vec<Node>> {
+        let visible = found[0];
+        let own = [NsSource::Node(visible)];
+        let mut nodes = Vec::new();
+
+        for source in ns.sources(&visible).unwrap_or(&own) {
+            if *source != own[0] {
+                let node = self.source_node(source)?;
+                push_unique(&mut nodes, node);
+                continue;
+            }
+            push_unique(&mut nodes, visible);
+            for &lower in &found[1..] {
+                match ns.sources(&lower) {
+                    None => push_unique(&mut nodes, lower),
+                    Some(sources) => {
+                        for source in sources {
+                            let node = self.source_node(source)?;
+                            push_unique(&mut nodes, node);
+                        }
+                    }
                 }
             }
         }
-        Err(first_err.unwrap_or(FileSystemError::NotFound))
+
+        Ok(nodes)
+    }
+
+    /// The node behind a source, starting its provider if this is the first use.
+    fn source_node(&mut self, source: &NsSource) -> Result<Node> {
+        match source {
+            NsSource::Node(node) => Ok(*node),
+            NsSource::Provider(mount) => {
+                let instance = match mount.instance.get() {
+                    Some(&instance) => instance,
+                    None => {
+                        let instance = self.instantiate(&mount.spec)?;
+                        *mount.instance.call_once(|| instance)
+                    }
+                };
+                self.root_of(instance)
+            }
+        }
+    }
+
+    fn root_of(&self, instance: InstanceId) -> Result<Node> {
+        let id = self.provider(instance)?.root()?;
+        Ok(Node { instance, id })
     }
 
     fn count_redirect(redirects: &mut usize) -> Result<()> {
@@ -371,12 +451,8 @@ impl Vfs {
         }
     }
 
-    /// Returns the running instance for `spec`, creating it from the registry if needed.
-    fn get_or_attach(&mut self, spec: &AttachSpec) -> Result<InstanceId> {
-        if let Some(&instance) = self.by_spec.get(spec) {
-            return Ok(instance);
-        }
-
+    /// Starts a new instance, without sharing it through `by_spec`.
+    fn instantiate(&mut self, spec: &AttachSpec) -> Result<InstanceId> {
         let constructor = self
             .registry
             .get(&spec.provider)
@@ -387,8 +463,17 @@ impl Vfs {
         let instance = InstanceId(self.next_instance_id);
         self.next_instance_id += 1;
         self.instances.insert(instance, provider);
-        self.by_spec.insert(spec.clone(), instance);
 
+        Ok(instance)
+    }
+
+    /// The shared instance for an attachment's `spec`.
+    fn get_or_attach(&mut self, spec: &AttachSpec) -> Result<InstanceId> {
+        if let Some(&instance) = self.by_spec.get(spec) {
+            return Ok(instance);
+        }
+        let instance = self.instantiate(spec)?;
+        self.by_spec.insert(spec.clone(), instance);
         Ok(instance)
     }
 
@@ -544,10 +629,13 @@ impl Vfs {
         perms: Permissions,
     ) -> Result<Located> {
         let (parent, name) = path.split().ok_or(FileSystemError::AlreadyExists)?;
-        if let Ok(target) = self.locate_target_in(ns, path)
-            && ns.route(&target.node).is_empty()
-        {
-            return Err(FileSystemError::PermissionDenied);
+        if let Ok(target) = self.locate_target_in(ns, path) {
+            // The name may only exist in a lower member, which creating would hide.
+            return Err(if ns.is_voided(&target.node) {
+                FileSystemError::PermissionDenied
+            } else {
+                FileSystemError::AlreadyExists
+            });
         }
         let parent = self.locate_in(ns, &parent)?;
         let node = self.create(parent.node, name, data, perms)?;
@@ -570,10 +658,11 @@ impl Vfs {
         let (parent, name) = path.split().ok_or(FileSystemError::InvalidPath)?;
         // A dangling symlink or broken attachment fails here, but can still be removed.
         if let Ok(target) = self.locate_target_in(ns, path) {
-            match ns.route(&target.node) {
-                [] => return Err(FileSystemError::NotFound),
-                [node] if *node == target.node => {}
-                _ => return Err(FileSystemError::PermissionDenied),
+            match ns.sources(&target.node) {
+                None => {}
+                Some([]) => return Err(FileSystemError::NotFound),
+                Some([NsSource::Node(node)]) if *node == target.node => {}
+                Some(_) => return Err(FileSystemError::PermissionDenied),
             }
         }
         let dirs = self.route(ns, parent.as_ref(), true)?.candidates().to_vec();
@@ -594,8 +683,14 @@ impl Vfs {
         }
         let mut seen = BTreeSet::new();
         let mut entries = Vec::new();
-        for dir in dirs {
-            for entry in self.read_dir_all(dir)? {
+        for (i, dir) in dirs.into_iter().enumerate() {
+            let listed = match self.read_dir_all(dir) {
+                Ok(listed) => listed,
+                // A file lower in the union has nothing to add to the listing.
+                Err(FileSystemError::NotADirectory) if i > 0 => continue,
+                Err(err) => return Err(err),
+            };
+            for entry in listed {
                 if seen.insert(entry.name.clone()) && !self.is_voided(ns, dir.instance, &entry) {
                     entries.push(entry);
                 }
@@ -614,8 +709,7 @@ impl Vfs {
             let root = self.stat(node).and_then(|meta| match meta.kind {
                 NodeData::Attachment(spec) => {
                     let instance = self.get_or_attach(&spec)?;
-                    let id = self.provider(instance)?.root()?;
-                    Ok(Node { instance, id })
+                    self.root_of(instance)
                 }
                 _ => Err(FileSystemError::Stale),
             });
@@ -624,6 +718,6 @@ impl Vfs {
                 Err(_) => return false,
             }
         }
-        ns.route(&node).is_empty()
+        ns.is_voided(&node)
     }
 }

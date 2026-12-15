@@ -26,6 +26,7 @@ pub enum FileSystemError {
     /// Writing to a pipe whose read end is closed.
     BrokenPipe,
     CrossFsp,
+    OutOfBounds,
 }
 
 impl core::fmt::Display for FileSystemError {
@@ -52,6 +53,7 @@ impl core::fmt::Display for FileSystemError {
             FileSystemError::InvalidData => "invalid data",
             FileSystemError::BrokenPipe => "broken pipe",
             FileSystemError::CrossFsp => "cross-fsp link",
+            FileSystemError::OutOfBounds => "out of bounds",
         })
     }
 }
@@ -329,7 +331,13 @@ pub trait FileSystemProvider: Send + Sync {
     fn set_stat(&self, _node: NodeId, _changes: &StatChanges) -> Result<()> {
         Err(FileSystemError::Unsupported)
     }
-    fn rename(&self, _old_parent: NodeId, _old_name: &str, _new_parent: NodeId, _new_name: &str) -> Result<()> {
+    fn rename(
+        &self,
+        _old_parent: NodeId,
+        _old_name: &str,
+        _new_parent: NodeId,
+        _new_name: &str,
+    ) -> Result<()> {
         Err(FileSystemError::Unsupported)
     }
 }

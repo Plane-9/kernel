@@ -632,6 +632,17 @@ pub fn update_namespace(f: impl FnOnce(&mut Namespace)) {
     f(Arc::make_mut(&mut resources().ns.lock()))
 }
 
+pub fn update_namespace_of(id: u64, f: impl FnOnce(&mut Namespace)) -> Option<()> {
+    let ns = without_interrupts(|| {
+        let guard = SCHEDULER.lock();
+        let s = guard.as_ref()?;
+        let task = s.tasks.get(&id)?;
+        Some(task.res.ns.clone())
+    })?;
+    f(Arc::make_mut(&mut ns.lock()));
+    Some(())
+}
+
 /// The current task's open files.
 pub fn fds() -> Arc<Mutex<FdTable>> {
     resources().fds
@@ -677,7 +688,7 @@ pub fn set_cwd(path: Path) {
     *resources().cwd.lock() = path;
 }
 
-fn resources_of(id: u64) -> Option<Resources> {
+pub fn resources_of(id: u64) -> Option<Resources> {
     without_interrupts(|| {
         let guard = SCHEDULER.lock();
         let task = guard.as_ref()?.tasks.get(&id)?;

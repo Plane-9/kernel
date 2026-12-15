@@ -3,6 +3,38 @@ use plane9_abi::errno;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Error(pub i64);
 
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self.0 {
+            errno::EPERM => write!(f, "Operation not permitted")?,
+            errno::ENOENT => write!(f, "No such file or directory")?,
+            errno::EIO => write!(f, "I/O error")?,
+            errno::E2BIG => write!(f, "Argument list too long")?,
+            errno::ENOEXEC => write!(f, "Exec format error")?,
+            errno::EBADF => write!(f, "Bad file descriptor")?,
+            errno::ECHILD => write!(f, "No child processes")?,
+            errno::EAGAIN => write!(f, "Resource temporarily unavailable")?,
+            errno::ENOMEM => write!(f, "Out of memory")?,
+            errno::EFAULT => write!(f, "Bad address")?,
+            errno::EBUSY => write!(f, "Device or resource busy")?,
+            errno::EEXIST => write!(f, "File exists")?,
+            errno::ENOTDIR => write!(f, "Not a directory")?,
+            errno::EISDIR => write!(f, "Is a directory")?,
+            errno::EINVAL => write!(f, "Invalid argument")?,
+            errno::EMFILE => write!(f, "Too many open files")?,
+            errno::EFBIG => write!(f, "File too large")?,
+            errno::ESPIPE => write!(f, "Illegal seek")?,
+            errno::EPIPE => write!(f, "Broken pipe")?,
+            errno::ENAMETOOLONG => write!(f, "File name too long")?,
+            errno::ENOSYS => write!(f, "Function not implemented")?,
+            errno::ENOTEMPTY => write!(f, "Directory not empty")?,
+            _ => return write!(f, "Unknown error: {}", self.0),
+        }
+
+        write!(f, " (errno {})", self.0)
+    }
+}
+
 pub type Result<T> = core::result::Result<T, Error>;
 
 impl Error {

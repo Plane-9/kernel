@@ -53,7 +53,7 @@ impl Shell {
                     self.status = 0;
                 }
                 Err(e) => {
-                    eprintln!("sh: fork: {:?}", e);
+                    eprintln!("sh: fork: {}", e);
                     self.status = 1;
                 }
             }
@@ -93,7 +93,7 @@ impl Shell {
                 match sys::pipe() {
                     Ok(pipe) => Some(pipe),
                     Err(e) => {
-                        eprintln!("sh: pipe: {:?}", e);
+                        eprintln!("sh: pipe: {}", e);
                         failed = true;
                         break;
                     }
@@ -115,7 +115,7 @@ impl Shell {
                 }
                 Ok(pid) => pids.push(pid),
                 Err(e) => {
-                    eprintln!("sh: fork: {:?}", e);
+                    eprintln!("sh: fork: {}", e);
                     failed = true;
                 }
             }
@@ -166,7 +166,7 @@ impl Shell {
             match sys::exec(&text(&path), &args) {
                 Err(e) if e == Error::ENOENT => {}
                 Err(e) => {
-                    eprintln!("sh: {}: {:?}", name, e);
+                    eprintln!("sh: {}: {}", name, e);
                     sys::exit(126);
                 }
                 Ok(()) => {}
@@ -234,7 +234,7 @@ impl Shell {
             }
         };
         if let Err(e) = env::set_current_dir(&text(&target)) {
-            eprintln!("sh: cd: {}: {:?}", target.display(), e);
+            eprintln!("sh: cd: {}: {}", target.display(), e);
             return 1;
         }
         self.previous_cwd = core::mem::replace(&mut self.cwd, env::current_dir());

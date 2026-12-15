@@ -64,7 +64,7 @@ fn main() {
                 _ => unreachable!(),
             },
             Err(e) => {
-                eprintln!("ls: failed to read directory entry: {:?}", e);
+                eprintln!("ls: failed to read directory entry: {}", e);
                 return;
             }
         }

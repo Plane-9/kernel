@@ -60,7 +60,7 @@ impl Shell {
                 }
                 Ok(_) => {}
                 Err(e) => {
-                    eprintln!("sh: error reading line: {:?}", e);
+                    eprintln!("sh: error reading line: {}", e);
                     return None;
                 }
             }

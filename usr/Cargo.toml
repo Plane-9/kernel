@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = ["plane9", "programs/*"]
+
+[workspace.dependencies]
+plane9 = { path = "plane9" }
+plane9_abi = { path = "../crates/abi" }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"

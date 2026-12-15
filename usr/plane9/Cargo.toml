@@ -2,10 +2,9 @@
 name = "plane9"
 version = "0.1.0"
 edition = "2024"
-license.workspace = true
 
 [dependencies]
-plane9_abi = { path = "../plane9_abi" }
+plane9_abi.workspace = true
 spin = "0.9"
 linked_list_allocator = "0.9.0"
 

@@ -12,6 +12,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "cat"
+version = "0.1.0"
+dependencies = [
+ "plane9",
+]
+
+[[package]]
+name = "echo"
+version = "0.1.0"
+dependencies = [
+ "plane9",
+]
+
+[[package]]
+name = "head"
+version = "0.1.0"
+dependencies = [
+ "plane9",
+]
+
+[[package]]
+name = "help"
+version = "0.1.0"
+dependencies = [
+ "plane9",
+]
+
+[[package]]
+name = "init"
+version = "0.1.0"
+dependencies = [
+ "plane9",
+ "plane9_abi",
+]
+
+[[package]]
 name = "linked_list_allocator"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -30,10 +66,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ls"
+version = "0.1.0"
+dependencies = [
+ "plane9",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
+
+[[package]]
+name = "mkdir"
+version = "0.1.0"
+dependencies = [
+ "plane9",
+]
 
 [[package]]
 name = "plane9"
@@ -47,6 +97,13 @@ dependencies = [
 [[package]]
 name = "plane9_abi"
 version = "0.1.0"
+
+[[package]]
+name = "pwd"
+version = "0.1.0"
+dependencies = [
+ "plane9",
+]
 
 [[package]]
 name = "regex"
@@ -78,6 +135,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
+name = "rm"
+version = "0.1.0"
+dependencies = [
+ "plane9",
+]
+
+[[package]]
 name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -90,6 +154,13 @@ dependencies = [
  "plane9",
  "plane9_abi",
  "regex",
+]
+
+[[package]]
+name = "sleep"
+version = "0.1.0"
+dependencies = [
+ "plane9",
 ]
 
 [[package]]
@@ -108,4 +179,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5b9eb1a2f4c41445a3a0ff9abc5221c5fcd28e1f13cd7c0397706f9ac938ddb0"
 dependencies = [
  "lock_api",
+]
+
+[[package]]
+name = "tail"
+version = "0.1.0"
+dependencies = [
+ "plane9",
+]
+
+[[package]]
+name = "touch"
+version = "0.1.0"
+dependencies = [
+ "plane9",
+]
+
+[[package]]
+name = "xxd"
+version = "0.1.0"
+dependencies = [
+ "plane9",
 ]

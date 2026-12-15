@@ -2,7 +2,8 @@
 name = "init"
 version = "0.1.0"
 edition = "2024"
+build = "../../plane9/link.rs"
 
 [dependencies]
-plane9 = { path = "../../plane9" }
-plane9_abi = { path = "../../plane9_abi" }
+plane9.workspace = true
+plane9_abi.workspace = true

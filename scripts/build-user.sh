@@ -2,26 +2,18 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PROGRAMS="$ROOT/usr/programs"
 TARGET="x86_64-unknown-none"
 PROFILE="${PROFILE:-release}"
 OUT="$ROOT/target/userbin"
 
 export CARGO_TARGET_DIR="$ROOT/target/user"
+flag=""; [ "$PROFILE" = "release" ] && flag="--release"
 
-if [ "$PROFILE" = "release" ]; then PROFILE_FLAG="--release"; else PROFILE_FLAG=""; fi
+cd "$ROOT/usr"
+cargo build $flag --locked --target "$TARGET" --workspace
 
-mkdir -p "$OUT"
-rm -f "$OUT"/*
-
-for dir in "$PROGRAMS"/*/; do
-    [ -f "$dir/Cargo.toml" ] || continue
-
-    name="$(sed -n 's/^name *= *"\(.*\)"/\1/p' "$dir/Cargo.toml" | head -n1)"
-    echo "==> $name"
-
-    (cd "$dir" && cargo build $PROFILE_FLAG --target "$TARGET")
+rm -rf "$OUT"; mkdir -p "$OUT"
+for dir in programs/*/; do
+    name="$(basename "$dir")"
     cp "$CARGO_TARGET_DIR/$TARGET/$PROFILE/$name" "$OUT/$name"
 done
-
-echo "built: $(ls "$OUT" | tr '\n' ' ')"

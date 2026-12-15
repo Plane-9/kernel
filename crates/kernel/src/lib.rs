@@ -45,39 +45,6 @@ pub fn halt_loop() -> ! {
     }
 }
 
-const INIT_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/init");
-const SH_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/sh");
-const ECHO_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/echo");
-const CAT_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/cat");
-const LS_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/ls");
-const TAIL_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/tail");
-const HEAD_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/head");
-const XXD_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/xxd");
-const CLEAR_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/clear");
-const HELP_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/help");
-const MKDIR_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/mkdir");
-const PWD_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/pwd");
-const RM_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/rm");
-const TOUCH_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/touch");
-const SLEEP_PROGRAM: &[u8] = include_bytes!("../../../target/userbin/sleep");
-const BIN_TABLE: &[(&str, &[u8])] = &[
-    ("/bin/init", INIT_PROGRAM),
-    ("/bin/sh", SH_PROGRAM),
-    ("/bin/echo", ECHO_PROGRAM),
-    ("/bin/cat", CAT_PROGRAM),
-    ("/bin/ls", LS_PROGRAM),
-    ("/bin/tail", TAIL_PROGRAM),
-    ("/bin/head", HEAD_PROGRAM),
-    ("/bin/xxd", XXD_PROGRAM),
-    ("/bin/clear", CLEAR_PROGRAM),
-    ("/bin/help", HELP_PROGRAM),
-    ("/bin/mkdir", MKDIR_PROGRAM),
-    ("/bin/pwd", PWD_PROGRAM),
-    ("/bin/rm", RM_PROGRAM),
-    ("/bin/touch", TOUCH_PROGRAM),
-    ("/bin/sleep", SLEEP_PROGRAM),
-];
-
 fn load_program(path: &str, data: &[u8]) {
     let path = Path::new(path).expect("invalid path");
     fs::create(
@@ -135,11 +102,11 @@ pub fn main(boot_info: &'static mut BootInfo) {
     let path = Path::root().join("bin");
     fs::create_dir(&path).expect("failed to create /bin");
 
-    for (path, program) in BIN_TABLE {
-        load_program(path, program);
+    for (name, program) in userbin::PROGRAMS {
+        load_program(&alloc::format!("/bin/{name}"), program);
     }
 
-    let image = Arc::from(INIT_PROGRAM);
+    let image = Arc::from(userbin::get("init").expect("init not found in userbin"));
     let args = b"init\0";
     let pid = exec::spawn_elf("init", image, args.to_vec()).expect("failed to spawn init");
     let code = task::wait(pid);

@@ -433,6 +433,7 @@ dependencies = [
  "plane9_abi",
  "spin",
  "uart_16550",
+ "userbin",
  "virtio-drivers",
  "x86_64",
 ]
@@ -584,15 +585,6 @@ name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
-
-[[package]]
-name = "plane9"
-version = "0.1.0"
-dependencies = [
- "linked_list_allocator",
- "plane9_abi",
- "spin",
-]
 
 [[package]]
 name = "plane9-fs"
@@ -964,6 +956,10 @@ dependencies = [
  "httparse",
  "log",
 ]
+
+[[package]]
+name = "userbin"
+version = "0.1.0"
 
 [[package]]
 name = "utf8-zero"

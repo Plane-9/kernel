@@ -1,2 +1,5 @@
 [unstable]
 bindeps = true
+
+[alias]
+host-test = "test -p plane9-fs -p galadriel"

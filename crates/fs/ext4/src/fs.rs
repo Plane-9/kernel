@@ -20,4 +20,8 @@ impl Ext4 {
         }
         Ok(Self { dev, sb })
     }
+
+    pub fn superblock(&self) -> &Superblock {
+        &self.sb
+    }
 }

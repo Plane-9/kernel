@@ -234,7 +234,10 @@ pub fn register_all() {
         let disk = Arc::new(disk);
 
         match Ext4::mount(disk.clone()) {
-            Ok(_) => kok!("virtio-blk mounted as ext4"),
+            Ok(disk) => {
+                kok!("virtio-blk mounted as ext4");
+                kinfo!("ext4 superblock: {:?}", disk.superblock());
+            },
             Err(e) => kerror!("virtio-blk mount failed: {:?}", e),
         }
 

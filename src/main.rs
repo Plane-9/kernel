@@ -5,6 +5,13 @@ use std::env;
 use std::process::{Command, exit};
 
 fn main() {
+    let headless = env::var_os("PLANE9_HEADLESS").is_some();
+    let kvm = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/kvm")
+        .is_ok();
+
     // read env variables that were set in build script
     let uefi_path = env!("UEFI_PATH");
     let bios_path = env!("BIOS_PATH");
@@ -32,10 +39,22 @@ fn main() {
     let disk_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("disk.img");
 
     let mut cmd = Command::new("qemu-system-x86_64");
-    // print serial output to the shell
-    cmd.arg("-serial").arg("mon:stdio");
-    cmd.arg("-display").arg("gtk");
-    cmd.arg("-accel").arg("kvm");
+    cmd.args(["-accel", if kvm { "kvm" } else { "tcg" }]);
+    if headless {
+        // serial only, no window, and exit on triple fault instead of rebooting forever
+        cmd.args([
+            "-display",
+            "none",
+            "-serial",
+            "stdio",
+            "-monitor",
+            "none",
+            "-no-reboot",
+        ]);
+    } else {
+        cmd.args(["-serial", "mon:stdio", "-display", "gtk"]);
+    }
+
     // enable the guest to exit qemu
     cmd.arg("-device")
         .arg("isa-debug-exit,iobase=0xf4,iosize=0x04");
@@ -70,9 +89,10 @@ fn main() {
 
     let mut child = cmd.spawn().expect("failed to start qemu-system-x86_64");
     let status = child.wait().expect("failed to wait on qemu");
-    match status.code().unwrap_or(1) {
-        0x10 => 0, // success
-        0x11 => 1, // failure
-        _ => 2,    // unknown fault
-    };
+    exit(match status.code() {
+        Some(0x21) => 0, // guest wrote 0x10 to the debug-exit port
+        Some(0x23) => 1, // guest wrote 0x11
+        Some(0) => 0,    // window closed normally
+        _ => 2,          // unknown fault
+    });
 }

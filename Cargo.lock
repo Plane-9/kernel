@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "abi"
+version = "0.1.0"
+
+[[package]]
 name = "anyhow"
 version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -48,7 +52,7 @@ name = "basic"
 version = "0.1.0"
 dependencies = [
  "bootloader",
- "kernel_start",
+ "init",
  "ovmf-prebuilt",
 ]
 
@@ -175,6 +179,10 @@ checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
 dependencies = [
  "cc",
 ]
+
+[[package]]
+name = "console"
+version = "0.1.0"
 
 [[package]]
 name = "const-oid"
@@ -392,6 +400,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "init"
+version = "0.1.0"
+dependencies = [
+ "bootloader_api",
+ "kernel",
+ "x86_64",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -422,28 +439,20 @@ dependencies = [
 name = "kernel"
 version = "0.1.0"
 dependencies = [
+ "abi",
  "bootloader_api",
  "galadriel",
  "lazy_static",
- "linked_list_allocator",
+ "memory",
  "noto-sans-mono-bitmap",
  "pc-keyboard",
  "pic8259",
- "plane9-fs",
- "plane9_abi",
+ "ramfs",
  "spin",
  "uart_16550",
  "userbin",
+ "vfs",
  "virtio-drivers",
- "x86_64",
-]
-
-[[package]]
-name = "kernel_start"
-version = "0.1.0"
-dependencies = [
- "bootloader_api",
- "kernel",
  "x86_64",
 ]
 
@@ -528,6 +537,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
+name = "memory"
+version = "0.1.0"
+dependencies = [
+ "bootloader_api",
+ "linked_list_allocator",
+ "spin",
+ "x86_64",
+]
+
+[[package]]
 name = "noto-sans-mono-bitmap"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -587,17 +606,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
-name = "plane9-fs"
-version = "0.1.0"
-dependencies = [
- "spin",
-]
-
-[[package]]
-name = "plane9_abi"
-version = "0.1.0"
-
-[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -626,6 +634,14 @@ name = "radium"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc33ff2d4973d518d823d61aa239014831e521c75da58e3df4840d3f47749d09"
+
+[[package]]
+name = "ramfs"
+version = "0.1.0"
+dependencies = [
+ "spin",
+ "vfs",
+]
 
 [[package]]
 name = "ring"
@@ -976,6 +992,13 @@ dependencies = [
  "getrandom 0.4.4",
  "js-sys",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "vfs"
+version = "0.1.0"
+dependencies = [
+ "spin",
 ]
 
 [[package]]

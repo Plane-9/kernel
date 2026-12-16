@@ -1,4 +1,4 @@
-use plane9_abi::errno;
+use abi::errno;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Error(pub i64);

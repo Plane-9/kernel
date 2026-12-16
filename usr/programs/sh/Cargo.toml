@@ -6,5 +6,5 @@ build = "../../plane9/link.rs"
 
 [dependencies]
 plane9.workspace = true
-plane9_abi.workspace = true
+abi.workspace = true
 regex = { version = "1.9", default-features = false, features = ["unicode", "perf"] }

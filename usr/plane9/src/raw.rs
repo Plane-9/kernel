@@ -1,4 +1,4 @@
-use plane9_abi::{Stat, sysnum};
+use abi::{Stat, sysnum};
 
 use crate::error::{Result, check};
 

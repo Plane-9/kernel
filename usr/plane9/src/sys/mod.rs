@@ -1,4 +1,4 @@
-use plane9_abi::rfork_flags::{RFFD, RFPROC};
+use abi::rfork_flags::{RFFD, RFPROC};
 
 use crate::{
     error::{Error, Result},

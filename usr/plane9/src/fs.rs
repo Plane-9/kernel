@@ -1,5 +1,5 @@
 use alloc::{string::String, vec::Vec};
-use plane9_abi::{DirEntry as RawEntry, NAME_MAX, Stat, kind, open_flags as of, whence};
+use abi::{DirEntry as RawEntry, NAME_MAX, Stat, kind, open_flags as of, whence};
 
 use crate::{
     error::{Error, Result},

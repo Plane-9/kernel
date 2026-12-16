@@ -1,0 +1,9 @@
+[package]
+name = "ramfs"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+
+[dependencies]
+spin.workspace = true
+vfs = { path = "../vfs" }

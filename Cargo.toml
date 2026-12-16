@@ -1,11 +1,27 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = [
+    "crates/kernel/init",
+    "crates/kernel/kernel",
+    "crates/memory",
+    "crates/fs/vfs",
+    "crates/fs/ramfs",
+    "crates/console",
+#    "crates/task/scheduler",
+    "crates/execution/galadriel",
+    "crates/execution/userbin",
+    "crates/abi",
+]
 default-members = ["."]
 exclude = ["usr"]
 
 [workspace.package]
 license = "MPL-2.0"
+
+[workspace.dependencies]
+bootloader_api = "0.11.12"
+x86_64 = "0.15.2"
+spin = "0.9"
 
 [package]
 name = "basic"
@@ -17,5 +33,5 @@ license.workspace = true
 ovmf-prebuilt = "0.2.4"
 
 [build-dependencies]
-kernel_start = { path = "crates/kernel_start", artifact = "bin", target = "x86_64-unknown-none" }
+init = { path = "crates/kernel/init", artifact = "bin", target = "x86_64-unknown-none" }
 bootloader = "0.11.17"

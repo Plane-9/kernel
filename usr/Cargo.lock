@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "abi"
+version = "0.1.0"
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -43,8 +47,8 @@ dependencies = [
 name = "init"
 version = "0.1.0"
 dependencies = [
+ "abi",
  "plane9",
- "plane9_abi",
 ]
 
 [[package]]
@@ -89,14 +93,10 @@ dependencies = [
 name = "plane9"
 version = "0.1.0"
 dependencies = [
+ "abi",
  "linked_list_allocator",
- "plane9_abi",
  "spin",
 ]
-
-[[package]]
-name = "plane9_abi"
-version = "0.1.0"
 
 [[package]]
 name = "pwd"
@@ -151,8 +151,8 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 name = "sh"
 version = "0.1.0"
 dependencies = [
+ "abi",
  "plane9",
- "plane9_abi",
  "regex",
 ]
 

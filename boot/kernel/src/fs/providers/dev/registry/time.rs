@@ -1,18 +1,20 @@
 use alloc::{format, sync::Arc};
 
-use crate::{
-    fs::{
-        Result,
-        providers::dev::{Device, registry},
-    },
-    time::{TICKS_PER_SECOND, ticks},
+use crate::fs::{
+    Result,
+    providers::dev::{Device, registry},
 };
 
 pub struct Time;
 impl Device for Time {
     /// Reads like a file holding `ticks ticks_per_second\n`; past its end is EOF.
     fn read(&self, _file: usize, offset: u64, buf: &mut [u8]) -> Result<usize> {
-        let now = format!("{} {}\n", ticks(), TICKS_PER_SECOND);
+        let now = format!(
+            "unix {}\nupdate {}\nboot {}\n",
+            time::stamp().unix_nanos(),
+            time::uptime().as_nanos(),
+            time::boot_time().unix_nanos()
+        );
         let Some(rest) = usize::try_from(offset)
             .ok()
             .and_then(|o| now.as_bytes().get(o..))

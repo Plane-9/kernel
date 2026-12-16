@@ -10,7 +10,10 @@
 //! 6. tasks      scheduler, then interrupts on, then /proc.
 //! 7. userland   /bin, init as PID 1, then the input service.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::{
+    num::NonZeroU32,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use bootloader_api::{
     BootInfo,
@@ -22,12 +25,12 @@ use x86_64::{VirtAddr, registers::control::Cr3};
 use crate::{
     arch::{self, gdt, interrupts},
     cons,
-    drivers::{self, framebuffer::FramebufferWriter, virtio},
+    drivers::{self, framebuffer::FramebufferWriter, pit::FREQUENCY_HZ, virtio},
     exec, fs, input, log, task,
 };
 
 pub fn main(boot_info: &'static mut BootInfo) -> ! {
-    kinfo!("kernel main entered");
+    time::init(NonZeroU32::new(FREQUENCY_HZ).unwrap()).expect("time initialization failed");
 
     let BootInfo {
         framebuffer,

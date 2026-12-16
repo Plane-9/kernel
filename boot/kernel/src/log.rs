@@ -5,8 +5,6 @@ use core::{
 };
 use x86_64::instructions::interrupts::{self, without_interrupts};
 
-use crate::time::{self, TICKS_PER_SECOND};
-
 static CONSOLE_READY: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy)]
@@ -38,9 +36,9 @@ pub fn enable_console() {
 
 pub fn log(level: Level, args: fmt::Arguments) {
     let tag = level.tag();
-    let ticks = time::ticks();
-    let secs = ticks / TICKS_PER_SECOND;
-    let ms = (ticks % TICKS_PER_SECOND) * 1000 / TICKS_PER_SECOND;
+    let now = time::uptime();
+    let secs = now.as_secs();
+    let ms = now.as_millis() % 1000;
 
     without_interrupts(|| {
         crate::serial_println!("[{secs:5}.{ms:03}] [{tag}] {args}");

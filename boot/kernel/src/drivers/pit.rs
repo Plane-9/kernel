@@ -7,7 +7,7 @@ use x86_64::structures::idt::InterruptStackFrame;
 
 use crate::{
     arch::interrupts::{self, Irq},
-    task, time,
+    task,
 };
 
 /// Frequency of the PIT's input clock, in Hz.

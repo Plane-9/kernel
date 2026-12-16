@@ -19,6 +19,5 @@ mod input;
 mod rng;
 mod syscall;
 mod task;
-mod time;
 
 pub use boot::*;

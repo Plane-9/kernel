@@ -20,4 +20,5 @@ ramfs = { path = "../../crates/fs/ramfs" }
 galadriel = { path = "../../crates/execution/galadriel" }
 sched = { path = "../../crates/execution/sched" }
 userbin = { path = "../../crates/execution/userbin" }
+time = { path = "../../crates/execution/time" }
 abi = { path = "../../crates/abi" }

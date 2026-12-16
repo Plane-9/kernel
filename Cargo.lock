@@ -455,6 +455,7 @@ dependencies = [
  "ramfs",
  "sched",
  "spin",
+ "time",
  "uart_16550",
  "userbin",
  "vfs",
@@ -732,6 +733,7 @@ name = "sched"
 version = "0.1.0"
 dependencies = [
  "spin",
+ "time",
  "vfs",
 ]
 
@@ -930,6 +932,14 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "time"
+version = "0.1.0"
+dependencies = [
+ "spin",
+ "x86_64",
 ]
 
 [[package]]

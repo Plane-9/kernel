@@ -1,4 +1,4 @@
-use alloc::{sync::Arc, vec::Vec};
+use alloc::{string::String, sync::Arc, vec, vec::Vec};
 use block::BlockDevice;
 use core::ptr::NonNull;
 use ext4::{Ext4, ROOT_INODE};
@@ -243,6 +243,15 @@ pub fn register_all() {
                     root.kind(),
                     root.mode
                 );
+
+                let mut buf = vec![0u8; 10];
+                match fs
+                    .read_inode(13)
+                    .map(|inode| fs.read_at(&inode, 0, &mut buf))
+                {
+                    Ok(_) => kinfo!("Read data: {:?}", String::from_utf8_lossy(&buf)),
+                    Err(e) => kerror!("Failed to read data: {:?}", e),
+                }
             }
             Err(e) => kerror!("virtio-blk mount failed: {:?}", e),
         }

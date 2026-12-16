@@ -13,11 +13,11 @@ lazy_static = { version = "1.5.1", features = ["spin_no_std"] }
 virtio-drivers = { version = "0.13", default-features = false, features = ["alloc"] }
 pic8259 = "0.11.0"
 pc-keyboard = "0.7.0"
-memory = { path = "../../memory" }
-console = { path = "../../console" }
-vfs = { path = "../../fs/vfs" }
-ramfs = { path = "../../fs/ramfs" }
-galadriel = { path = "../../execution/galadriel" }
-sched = { path = "../../execution/sched" }
-userbin = { path = "../../execution/userbin" }
-abi = { path = "../../abi" }
+memory = { path = "../../crates/memory" }
+console = { path = "../../crates/console" }
+vfs = { path = "../../crates/fs/vfs" }
+ramfs = { path = "../../crates/fs/ramfs" }
+galadriel = { path = "../../crates/execution/galadriel" }
+sched = { path = "../../crates/execution/sched" }
+userbin = { path = "../../crates/execution/userbin" }
+abi = { path = "../../crates/abi" }

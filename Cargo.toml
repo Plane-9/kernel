@@ -10,6 +10,7 @@ members = [
 #    "crates/task/scheduler",
     "crates/execution/galadriel",
     "crates/execution/userbin",
+    "crates/execution/time",
     "crates/abi", "crates/execution/sched",
 ]
 default-members = ["."]

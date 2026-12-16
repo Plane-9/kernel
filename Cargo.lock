@@ -282,6 +282,10 @@ dependencies = [
 [[package]]
 name = "ext4"
 version = "0.1.0"
+dependencies = [
+ "block",
+ "fsp",
+]
 
 [[package]]
 name = "fastrand"
@@ -463,6 +467,7 @@ dependencies = [
  "block",
  "bootloader_api",
  "console",
+ "ext4",
  "fsp",
  "galadriel",
  "lazy_static",

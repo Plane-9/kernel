@@ -1,5 +1,6 @@
 use alloc::{sync::Arc, vec::Vec};
 use block::BlockDevice;
+use ext4::Ext4;
 use core::ptr::NonNull;
 use fsp::{FileSystemError, Result};
 use spin::Mutex;
@@ -230,7 +231,14 @@ pub fn probe_all() -> Vec<VirtioDisk> {
 /// Finds the disks and exposes them as `/dev/blk0`, `/dev/blk0p1`, `/dev/blk1`, ...
 pub fn register_all() {
     for disk in probe_all() {
-        match register_disk("blk", Arc::new(disk)) {
+        let disk = Arc::new(disk);
+
+        match Ext4::mount(disk.clone()) {
+            Ok(_) => kok!("virtio-blk mounted as ext4"),
+            Err(e) => kerror!("virtio-blk mount failed: {:?}", e),
+        }
+
+        match register_disk("blk", disk) {
             Ok(name) => kok!("registered /dev/{}", name),
             Err(e) => kerror!("registering virtio-blk failed: {:?}", e),
         }

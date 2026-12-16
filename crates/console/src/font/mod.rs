@@ -19,4 +19,3 @@ pub trait Font: Send + Sync {
     fn set_size(&mut self, size: u16);
     fn set_weight(&mut self, weight: u16);
 }
-

@@ -1,11 +1,21 @@
-use alloc::{boxed::Box, collections::{BTreeMap, VecDeque}, string::String, vec::Vec};
+use alloc::{
+    boxed::Box,
+    collections::{BTreeMap, VecDeque},
+    string::String,
+    vec::Vec,
+};
 
 pub type Id = u64;
 pub const IDLE: Id = 0;
 pub const KILLED: i32 = -1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum State { Ready, Running, Blocked, Dead }
+pub enum State {
+    Ready,
+    Running,
+    Blocked,
+    Dead,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KillError {
@@ -25,7 +35,13 @@ pub struct Task<D> {
 
 impl<D> Task<D> {
     pub fn new(name: &str, parent: Option<Id>, data: D) -> Self {
-        Self { state: State::Ready, parent, name: String::from(name), killed: false, data }
+        Self {
+            state: State::Ready,
+            parent,
+            name: String::from(name),
+            killed: false,
+            data,
+        }
     }
 }
 
@@ -71,16 +87,33 @@ impl<D> Scheduler<D> {
         }
     }
 
-    pub fn current(&self) -> Id { self.current }
-    pub fn has_ready(&self) -> bool { !self.ready.is_empty() }
-    pub fn get(&self, id: Id) -> Option<&Task<D>> { self.tasks.get(&id).map(|t| &**t) }
-    pub fn get_mut(&mut self, id: Id) -> Option<&mut Task<D>> { self.tasks.get_mut(&id).map(|t| &mut **t) }
-    pub fn current_task(&self) -> &Task<D> { &self.tasks[&self.current] }
-    pub fn ids(&self) -> Vec<Id> { self.tasks.keys().copied().collect() }
+    pub fn current(&self) -> Id {
+        self.current
+    }
+    pub fn has_ready(&self) -> bool {
+        !self.ready.is_empty()
+    }
+    pub fn get(&self, id: Id) -> Option<&Task<D>> {
+        self.tasks.get(&id).map(|t| &**t)
+    }
+    pub fn get_mut(&mut self, id: Id) -> Option<&mut Task<D>> {
+        self.tasks.get_mut(&id).map(|t| &mut **t)
+    }
+    pub fn current_task(&self) -> &Task<D> {
+        &self.tasks[&self.current]
+    }
+    pub fn ids(&self) -> Vec<Id> {
+        self.tasks.keys().copied().collect()
+    }
 
     pub fn info(&self, id: Id) -> Option<TaskInfo> {
         let t = self.tasks.get(&id)?;
-        Some(TaskInfo { id, parent: t.parent, name: t.name.clone(), state: t.state })
+        Some(TaskInfo {
+            id,
+            parent: t.parent,
+            name: t.name.clone(),
+            state: t.state,
+        })
     }
 
     pub fn insert(&mut self, task: Box<Task<D>>) -> Id {
@@ -95,7 +128,10 @@ impl<D> Scheduler<D> {
 
     /// Picks the next task
     pub fn switch_from(&mut self, state: State, now: u64) -> Option<Switch> {
-        assert!(self.current != IDLE || state == State::Ready, "the idle task cannot block");
+        assert!(
+            self.current != IDLE || state == State::Ready,
+            "the idle task cannot block"
+        );
         let next = match self.ready.pop_front() {
             Some(id) => id,
             None if state != State::Ready => IDLE, // current blocked or died
@@ -145,7 +181,9 @@ impl<D> Scheduler<D> {
 
     /// Takes dead tasks out
     pub fn reap(&mut self) -> Vec<Box<Task<D>>> {
-        let dead: Vec<Id> = self.tasks.iter()
+        let dead: Vec<Id> = self
+            .tasks
+            .iter()
             .filter(|(_, t)| t.state == State::Dead)
             .map(|(&id, _)| id)
             .collect();

@@ -5,7 +5,11 @@ use vfs::{Namespace, Path};
 use crate::FdTable;
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Share { pub fds: bool, pub ns: bool, pub cwd: bool }
+pub struct Share {
+    pub fds: bool,
+    pub ns: bool,
+    pub cwd: bool,
+}
 
 pub struct Resources<F> {
     pub fds: Arc<Mutex<FdTable<F>>>,
@@ -16,7 +20,11 @@ pub struct Resources<F> {
 
 impl<F> Clone for Resources<F> {
     fn clone(&self) -> Self {
-        Self { fds: self.fds.clone(), ns: self.ns.clone(), cwd: self.cwd.clone() }
+        Self {
+            fds: self.fds.clone(),
+            ns: self.ns.clone(),
+            cwd: self.cwd.clone(),
+        }
     }
 }
 
@@ -48,5 +56,9 @@ impl<F> Resources<F> {
 }
 
 fn fork<T: Clone>(res: &Arc<Mutex<T>>, share: bool) -> Arc<Mutex<T>> {
-    if share { res.clone() } else { Arc::new(Mutex::new(res.lock().clone())) }
+    if share {
+        res.clone()
+    } else {
+        Arc::new(Mutex::new(res.lock().clone()))
+    }
 }

@@ -1,12 +1,14 @@
+use crate::time;
 use sched::Sleepers;
 use spin::Mutex;
 use x86_64::instructions::interrupts;
-use crate::time;
 
 /// Only locked with interrupts off.
 static SLEEPERS: Mutex<Sleepers> = Mutex::new(Sleepers::new());
 
-pub fn sleep(ticks: u64) { sleep_until(time::ticks().saturating_add(ticks)) }
+pub fn sleep(ticks: u64) {
+    sleep_until(time::ticks().saturating_add(ticks))
+}
 
 pub fn sleep_until(deadline: u64) {
     let enabled = interrupts::are_enabled();
@@ -16,11 +18,15 @@ pub fn sleep_until(deadline: u64) {
         SLEEPERS.lock().add(deadline, super::current());
         super::block();
     }
-    if enabled { interrupts::enable(); }
+    if enabled {
+        interrupts::enable();
+    }
 }
 
 pub fn wake_expired() {
-    let Some(mut sleepers) = SLEEPERS.try_lock() else { return };
+    let Some(mut sleepers) = SLEEPERS.try_lock() else {
+        return;
+    };
     let now = time::ticks();
     while let Some(id) = sleepers.pop_expired(now) {
         super::wake(id);

@@ -1,5 +1,5 @@
-use alloc::{string::String, vec::Vec};
 use abi::{DirEntry as RawEntry, NAME_MAX, Stat, kind, open_flags as of, whence};
+use alloc::{string::String, vec::Vec};
 
 use crate::{
     error::{Error, Result},

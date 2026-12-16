@@ -10,7 +10,10 @@ pub use file::*;
 
 use alloc::{string::String, sync::Arc, vec::Vec};
 use ramfs::RamFsProvider;
-use vfs::{AttachSpec, DirEntry, FileSystemError, FileSystemProvider, Located, Metadata, Namespace, Node, NodeData, Path, Permissions, Result, StatChanges, Vfs, VfsBuilder};
+use vfs::{
+    AttachSpec, DirEntry, FileSystemError, FileSystemProvider, Located, Metadata, Namespace, Node,
+    NodeData, Path, Permissions, Result, StatChanges, Vfs, VfsBuilder,
+};
 
 use crate::{
     fs::providers::{dev::DevProvider, proc::ProcProvider},

@@ -6,6 +6,9 @@ pub enum Ext4Error {
     Corrupt(&'static str),
     Unsupported(u32),
     UnsupportedInode(u32),
+    NotADirectory,
+    NotFound,
+    TooManySymlinks,
     Io(FileSystemError),
 }
 impl From<FileSystemError> for Ext4Error {
@@ -19,10 +22,13 @@ pub type Result<T> = core::result::Result<T, Ext4Error>;
 impl From<Ext4Error> for FileSystemError {
     fn from(value: Ext4Error) -> Self {
         match value {
-            Ext4Error::BadMagic => FileSystemError::InvalidData,
-            Ext4Error::Corrupt(_) => FileSystemError::InvalidData,
-            Ext4Error::Unsupported(_) => FileSystemError::InvalidData,
-            Ext4Error::UnsupportedInode(_) => FileSystemError::InvalidData,
+            Ext4Error::BadMagic | Ext4Error::Corrupt(_) => FileSystemError::InvalidData,
+            Ext4Error::Unsupported(_) | Ext4Error::UnsupportedInode(_) => {
+                FileSystemError::Unsupported
+            }
+            Ext4Error::NotFound => FileSystemError::NotFound,
+            Ext4Error::NotADirectory => FileSystemError::NotADirectory,
+            Ext4Error::TooManySymlinks => FileSystemError::TooManyRedirects,
             Ext4Error::Io(e) => e,
         }
     }

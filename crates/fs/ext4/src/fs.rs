@@ -1,8 +1,10 @@
-use alloc::{sync::Arc, vec, vec::Vec};
+use alloc::{collections::VecDeque, sync::Arc, vec, vec::Vec};
 use block::BlockDevice;
 
 use crate::{
+    FileKind,
     bytes::read_bytes,
+    dir::{self, DirEntry},
     error::{Ext4Error, Result},
     extent,
     group_desc::GroupDesc,
@@ -11,12 +13,19 @@ use crate::{
 };
 
 pub const ROOT_INODE: u32 = 2;
+
 const MAX_IO: u64 = 64 * 1024;
+const MAX_DIR_SIZE: u64 = 16 << 20;
+const MAX_SYMLINKS: u32 = 40;
 
 pub struct Ext4 {
     dev: Arc<dyn BlockDevice>,
     sb: Superblock,
     groups: Vec<GroupDesc>,
+}
+
+fn components(path: &[u8]) -> impl DoubleEndedIterator<Item = &[u8]> {
+    path.split(|&b| b == b'/').filter(|c| !c.is_empty())
 }
 
 impl Ext4 {
@@ -110,6 +119,80 @@ impl Ext4 {
             done += n;
         }
         Ok(done)
+    }
+
+    pub fn read_dir(&self, inode: &Inode) -> Result<Vec<DirEntry>> {
+        if inode.kind() != FileKind::Directory {
+            return Err(Ext4Error::NotADirectory);
+        }
+        let bs = self.sb.block_size as u64;
+        if inode.size > MAX_DIR_SIZE || inode.size % bs != 0 {
+            return Err(Ext4Error::Corrupt("bad directory size"));
+        }
+
+        let mut block = vec![0u8; bs as usize];
+        let mut entries = Vec::new();
+        for offset in (0..inode.size).step_by(bs as usize) {
+            if self.read_at(inode, offset, &mut block)? != block.len() {
+                return Err(Ext4Error::Corrupt("short directory read"));
+            }
+            dir::parse_block(&block, &mut entries)?;
+        }
+        Ok(entries)
+    }
+
+    pub fn read_link(&self, inode: &Inode) -> Result<Vec<u8>> {
+        if inode.kind() != FileKind::Symlink || inode.size == 0 || inode.size > 4096 {
+            return Err(Ext4Error::Corrupt("bad symlink"));
+        }
+        let len = inode.size as usize;
+        // Short targets are stored in the inode itself.
+        if !inode.uses_extents() && len < 60 {
+            return Ok(inode.block[..len].to_vec());
+        }
+        let mut target = vec![0u8; len];
+        if self.read_at(inode, 0, &mut target)? != len {
+            return Err(Ext4Error::Corrupt("short symlink read"));
+        }
+        Ok(target)
+    }
+
+    /// Resolves a path from the root of this filesystem, following symlinks.
+    pub fn resolve(&self, path: &[u8]) -> Result<(u32, Inode)> {
+        let mut pending: VecDeque<Vec<u8>> = components(path).map(Vec::from).collect();
+        let mut ino = ROOT_INODE;
+        let mut inode = self.read_inode(ino)?;
+        let mut links = 0;
+
+        while let Some(name) = pending.pop_front() {
+            let child = self
+                .read_dir(&inode)?
+                .into_iter()
+                .find(|e| e.name == name)
+                .ok_or(Ext4Error::NotFound)?
+                .inode;
+            let child_inode = self.read_inode(child)?;
+
+            if child_inode.kind() == FileKind::Symlink {
+                links += 1;
+                if links > MAX_SYMLINKS {
+                    return Err(Ext4Error::TooManySymlinks);
+                }
+                let target = self.read_link(&child_inode)?;
+                if target.starts_with(b"/") {
+                    ino = ROOT_INODE;
+                    inode = self.read_inode(ino)?;
+                }
+                for part in components(&target).rev() {
+                    pending.push_front(part.to_vec());
+                }
+                continue;
+            }
+
+            ino = child;
+            inode = child_inode;
+        }
+        Ok((ino, inode))
     }
 
     pub fn superblock(&self) -> &Superblock {

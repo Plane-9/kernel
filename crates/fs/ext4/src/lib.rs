@@ -2,6 +2,7 @@
 extern crate alloc;
 
 mod bytes;
+mod dir;
 mod error;
 mod extent;
 mod features;
@@ -10,6 +11,7 @@ mod group_desc;
 mod inode;
 mod superblock;
 
+pub use dir::DirEntry;
 pub use error::{Ext4Error, Result};
 pub use fs::{Ext4, ROOT_INODE};
 pub use inode::{EXTENTS_FL, FileKind, INLINE_DATA_FL, Inode};

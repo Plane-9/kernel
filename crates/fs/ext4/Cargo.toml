@@ -1,0 +1,9 @@
+[package]
+name = "ext4"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+
+[dependencies]
+fsp = { path = "../fsp" }
+block = { path = "../fsp" }

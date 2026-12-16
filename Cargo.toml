@@ -8,13 +8,13 @@ members = [
     "crates/fs/vfs",
     "crates/fs/ramfs",
     "crates/fs/block",
+    "crates/fs/ext4",
     "crates/console",
-#    "crates/task/scheduler",
     "crates/execution/galadriel",
     "crates/execution/sched", 
     "crates/execution/userbin",
     "crates/execution/time",
-    "crates/abi", 
+    "crates/abi",
 ]
 default-members = ["."]
 exclude = ["usr"]

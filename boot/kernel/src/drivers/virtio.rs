@@ -1,7 +1,8 @@
 use alloc::{sync::Arc, vec::Vec};
+use block::BlockDevice;
 use core::ptr::NonNull;
+use fsp::{FileSystemError, Result};
 use spin::Mutex;
-use vfs::{FileSystemError, Result, block::BlockDevice};
 use virtio_drivers::{
     BufferDirection, Hal, PhysAddr,
     device::blk::VirtIOBlk,

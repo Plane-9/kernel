@@ -4,14 +4,17 @@ members = [
     "boot/init",
     "boot/kernel",
     "crates/memory",
+    "crates/fs/fsp", 
     "crates/fs/vfs",
     "crates/fs/ramfs",
+    "crates/fs/block",
     "crates/console",
 #    "crates/task/scheduler",
     "crates/execution/galadriel",
+    "crates/execution/sched", 
     "crates/execution/userbin",
     "crates/execution/time",
-    "crates/abi", "crates/execution/sched",
+    "crates/abi", 
 ]
 default-members = ["."]
 exclude = ["usr"]

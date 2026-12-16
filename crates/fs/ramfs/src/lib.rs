@@ -11,7 +11,7 @@ use alloc::{
     vec::Vec,
 };
 
-use vfs::{
+use fsp::{
     AttachSpec, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData, NodeId,
     NodeKind, Permissions, Result, StatChanges,
 };

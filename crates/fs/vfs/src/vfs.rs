@@ -20,12 +20,12 @@ use alloc::{
     vec::Vec,
 };
 
-use crate::contract::{
+use crate::ns::{Namespace, NsSource};
+use crate::path::Path;
+use fsp::{
     AttachSpec, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData, NodeId,
     NodeKind, Permissions, Result, StatChanges,
 };
-use crate::ns::{Namespace, NsSource};
-use crate::path::Path;
 
 /// Maximum number of attachments and symlinks a single resolution may follow.
 /// Protects against cycles such as a symlink pointing to itself.

@@ -1,6 +1,7 @@
 use alloc::{sync::Arc, vec::Vec};
+use fsp::FileSystemError;
 use galadriel::PAGE_SIZE;
-use vfs::{FileSystemError, Path};
+use vfs::Path;
 use x86_64::{
     VirtAddr,
     structures::paging::{Page, PageTableFlags, Size4KiB, mapper::MapToError},

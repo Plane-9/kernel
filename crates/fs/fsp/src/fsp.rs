@@ -1,62 +1,6 @@
 use alloc::{string::String, vec::Vec};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FileSystemError {
-    NotFound,
-    AlreadyExists,
-    InvalidPath,
-    PermissionDenied,
-    IoError,
-    UnknownError,
-    Unsupported,
-    NotADirectory,
-    IsADirectory,
-    NotEmpty,
-    Stale,
-    UnknownProvider,
-    TooManyRedirects,
-    WouldBlock,
-    InvalidArgument,
-    UnexpectedEof,
-    WriteZero,
-    /// Not enough memory or storage to complete the operation.
-    NoSpace,
-    /// The data is not in the expected format, e.g. a file read as text is not UTF-8.
-    InvalidData,
-    /// Writing to a pipe whose read end is closed.
-    BrokenPipe,
-    CrossFsp,
-    OutOfBounds,
-}
-
-impl core::fmt::Display for FileSystemError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(match self {
-            FileSystemError::NotFound => "no such file or directory",
-            FileSystemError::AlreadyExists => "already exists",
-            FileSystemError::InvalidPath => "invalid path",
-            FileSystemError::PermissionDenied => "permission denied",
-            FileSystemError::IoError => "input/output error",
-            FileSystemError::UnknownError => "unknown error",
-            FileSystemError::Unsupported => "operation not supported",
-            FileSystemError::NotADirectory => "not a directory",
-            FileSystemError::IsADirectory => "is a directory",
-            FileSystemError::NotEmpty => "directory not empty",
-            FileSystemError::Stale => "stale node",
-            FileSystemError::UnknownProvider => "unknown filesystem provider",
-            FileSystemError::TooManyRedirects => "too many levels of symlinks or attachments",
-            FileSystemError::WouldBlock => "operation would block",
-            FileSystemError::InvalidArgument => "invalid argument",
-            FileSystemError::UnexpectedEof => "unexpected end of file",
-            FileSystemError::WriteZero => "write accepted no data",
-            FileSystemError::NoSpace => "no space left",
-            FileSystemError::InvalidData => "invalid data",
-            FileSystemError::BrokenPipe => "broken pipe",
-            FileSystemError::CrossFsp => "cross-fsp link",
-            FileSystemError::OutOfBounds => "out of bounds",
-        })
-    }
-}
+use crate::{FileSystemError, Result};
 
 /// What an attachment node points to: a provider type (a key in the VFS registry)
 /// and the arguments its constructor receives.
@@ -64,6 +8,33 @@ impl core::fmt::Display for FileSystemError {
 pub struct AttachSpec {
     pub provider: String,
     pub args: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NodeKind {
+    File,
+    Directory,
+    Symlink,
+    Attachment,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum NodeData {
+    File { size: Option<u64> },
+    Directory,
+    Symlink { target: String },
+    Attachment(AttachSpec),
+}
+
+impl NodeData {
+    /// The tag of this node, without its data.
+    pub fn kind(&self) -> NodeKind {
+        match self {
+            NodeData::File { .. } => NodeKind::File,
+            NodeData::Directory => NodeKind::Directory,
+            NodeData::Symlink { .. } => NodeKind::Symlink,
+            NodeData::Attachment(_) => NodeKind::Attachment,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -185,33 +156,6 @@ impl Permissions {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum NodeKind {
-    File,
-    Directory,
-    Symlink,
-    Attachment,
-}
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum NodeData {
-    File { size: Option<u64> },
-    Directory,
-    Symlink { target: String },
-    Attachment(AttachSpec),
-}
-
-impl NodeData {
-    /// The tag of this node, without its data.
-    pub fn kind(&self) -> NodeKind {
-        match self {
-            NodeData::File { .. } => NodeKind::File,
-            NodeData::Directory => NodeKind::Directory,
-            NodeData::Symlink { .. } => NodeKind::Symlink,
-            NodeData::Attachment(_) => NodeKind::Attachment,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Metadata {
     pub kind: NodeData,
@@ -264,8 +208,6 @@ impl Default for StatChanges {
         }
     }
 }
-
-pub type Result<T> = core::result::Result<T, FileSystemError>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 /// Opaque node identifier. Its meaning belongs entirely to the provider that issued it;

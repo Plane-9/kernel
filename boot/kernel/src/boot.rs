@@ -19,7 +19,8 @@ use bootloader_api::{
     BootInfo,
     info::{FrameBuffer, MemoryRegions},
 };
-use vfs::{NodeData, Path};
+use fsp::NodeData;
+use vfs::Path;
 use x86_64::{VirtAddr, registers::control::Cr3};
 
 use crate::{

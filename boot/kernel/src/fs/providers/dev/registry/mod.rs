@@ -10,7 +10,7 @@ use alloc::{
     string::{String, ToString},
     sync::Arc,
 };
-use vfs::{FileSystemError, NodeId, Result};
+use fsp::{FileSystemError, NodeId, Result};
 
 static DEVICES: spin::RwLock<Registry> = spin::RwLock::new(Registry::new());
 

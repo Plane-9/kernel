@@ -1,5 +1,6 @@
 use alloc::string::ToString;
-use vfs::{AttachSpec, FileSystemError, NsOrdering, RuleSource};
+use fsp::{AttachSpec, FileSystemError};
+use vfs::{NsOrdering, RuleSource};
 
 use crate::{fs, task};
 

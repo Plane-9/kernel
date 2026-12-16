@@ -96,6 +96,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "block"
+version = "0.1.0"
+dependencies = [
+ "fsp",
+]
+
+[[package]]
 name = "block-buffer"
 version = "0.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -312,6 +319,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
 
 [[package]]
+name = "fsp"
+version = "0.1.0"
+
+[[package]]
 name = "funty"
 version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -445,8 +456,10 @@ name = "kernel"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "block",
  "bootloader_api",
  "console",
+ "fsp",
  "galadriel",
  "lazy_static",
  "memory",
@@ -646,8 +659,8 @@ checksum = "dc33ff2d4973d518d823d61aa239014831e521c75da58e3df4840d3f47749d09"
 name = "ramfs"
 version = "0.1.0"
 dependencies = [
+ "fsp",
  "spin",
- "vfs",
 ]
 
 [[package]]
@@ -1022,6 +1035,7 @@ dependencies = [
 name = "vfs"
 version = "0.1.0"
 dependencies = [
+ "fsp",
  "spin",
 ]
 

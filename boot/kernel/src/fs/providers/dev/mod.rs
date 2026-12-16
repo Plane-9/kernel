@@ -11,7 +11,8 @@ use alloc::{
     sync::Arc,
     vec::Vec,
 };
-use vfs::{AttachSpec, NodeId, NodeKind, Path};
+use fsp::{AttachSpec, NodeId, NodeKind};
+use vfs::Path;
 
 use self::node::DevNode;
 use crate::fs::{

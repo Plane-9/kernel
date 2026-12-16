@@ -1,6 +1,7 @@
 use alloc::{collections::BTreeMap, string::String, sync::Arc, vec, vec::Vec};
+use fsp::AttachSpec;
 
-use crate::{AttachSpec, Located, Node, Path, vfs::InstanceId};
+use crate::{Located, Node, Path, vfs::InstanceId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum NsOrdering {

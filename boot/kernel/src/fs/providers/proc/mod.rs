@@ -8,7 +8,8 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use vfs::{AttachSpec, NodeId, NodeKind, Path};
+use fsp::{AttachSpec, NodeId, NodeKind};
+use vfs::Path;
 
 use crate::{
     fs::{

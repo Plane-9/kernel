@@ -4,8 +4,7 @@
 
 use alloc::{string::String, vec::Vec};
 use core::fmt;
-
-use crate::contract::{FileSystemError, Result};
+use fsp::{FileSystemError, Result};
 
 /// An absolute path in normal form: starts with `/`, has no empty, `.` or `..` components,
 /// and no trailing slash (except the root itself, `/`).

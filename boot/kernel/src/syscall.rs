@@ -8,8 +8,9 @@ use abi::{
     sysnum, whence,
 };
 use alloc::{string::ToString, sync::Arc, vec::Vec};
+use fsp::{AttachSpec, FileSystemError, Metadata, NodeData, NodeKind};
 use memory::space::{USER_BASE, USER_END};
-use vfs::{AttachSpec, FileSystemError, Metadata, Node, NodeData, NodeKind, Path};
+use vfs::{Node, Path};
 use x86_64::instructions::interrupts;
 
 use crate::{

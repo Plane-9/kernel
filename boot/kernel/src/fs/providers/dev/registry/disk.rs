@@ -1,8 +1,6 @@
 use alloc::{collections::BTreeMap, format, string::String, sync::Arc, vec};
-use vfs::{
-    FileSystemError, Permissions, Result,
-    block::{BlockDevice, read_mbr},
-};
+use block::{BlockDevice, read_mbr};
+use fsp::{FileSystemError, Permissions, Result};
 
 use crate::fs::providers::dev::Device;
 

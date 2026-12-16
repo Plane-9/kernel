@@ -1,6 +1,7 @@
 use alloc::{sync::Arc, vec, vec::Vec};
 
-use crate::{FileSystemError, Result, block::BlockDevice};
+use crate::BlockDevice;
+use fsp::{FileSystemError, Result};
 
 pub struct Partition {
     disk: Arc<dyn BlockDevice>,

@@ -1,4 +1,4 @@
-use vfs::NodeId;
+use fsp::NodeId;
 
 const SLOT_BITS: u32 = 32;
 

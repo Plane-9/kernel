@@ -1,8 +1,11 @@
+#![no_std]
+extern crate alloc;
+
 mod partition;
 
 pub use partition::{Partition, read_mbr};
 
-use crate::contract::Result;
+use fsp::Result;
 
 pub trait BlockDevice: Send + Sync {
     fn block_size(&self) -> usize;

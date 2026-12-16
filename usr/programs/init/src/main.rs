@@ -3,13 +3,11 @@
 
 extern crate alloc;
 
-use plane9::{entry, println, sys};
+use plane9::{entry, sys};
 
 entry!(main);
 
 fn main() {
-    println!("init: starting init");
-
     loop {
         let pid = spawn_sh();
         sys::wait(pid, 0).expect("wait failed");

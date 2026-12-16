@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/kernel/init",
-    "crates/kernel/kernel",
+    "boot/init",
+    "boot/kernel",
     "crates/memory",
     "crates/fs/vfs",
     "crates/fs/ramfs",
@@ -33,5 +33,5 @@ license.workspace = true
 ovmf-prebuilt = "0.2.4"
 
 [build-dependencies]
-init = { path = "crates/kernel/init", artifact = "bin", target = "x86_64-unknown-none" }
+init = { path = "boot/init", artifact = "bin", target = "x86_64-unknown-none" }
 bootloader = "0.11.17"

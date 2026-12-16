@@ -16,19 +16,12 @@ const CONFIG: BootloaderConfig = {
 
 entry_point!(kernel_main, config = &CONFIG);
 
-// This is the entrypoint for the kernel.
 fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
-    // Call the main function of the kernel crate
     kernel::main(boot_info);
-
-    // Enter an infinite loop to prevent the kernel from exiting
-    kernel::halt_loop();
 }
 
-/// This function is called on panic.
 #[cfg(not(test))]
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
-    // Call the panic handler of the kernel crate
     kernel::panic_handler(info);
 }

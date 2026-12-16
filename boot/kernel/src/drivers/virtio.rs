@@ -1,7 +1,7 @@
 use alloc::{sync::Arc, vec::Vec};
 use block::BlockDevice;
-use ext4::Ext4;
 use core::ptr::NonNull;
+use ext4::{Ext4, ROOT_INODE};
 use fsp::{FileSystemError, Result};
 use spin::Mutex;
 use virtio_drivers::{
@@ -234,10 +234,16 @@ pub fn register_all() {
         let disk = Arc::new(disk);
 
         match Ext4::mount(disk.clone()) {
-            Ok(disk) => {
+            Ok(fs) => {
                 kok!("virtio-blk mounted as ext4");
-                kinfo!("ext4 superblock: {:?}", disk.superblock());
-            },
+                kinfo!("ext4 superblock: {:?}", fs.superblock());
+                let root = fs.read_inode(ROOT_INODE).expect("root inode");
+                kok!(
+                    "ext4 mounted, root is {:?}, mode {:o}",
+                    root.kind(),
+                    root.mode
+                );
+            }
             Err(e) => kerror!("virtio-blk mount failed: {:?}", e),
         }
 

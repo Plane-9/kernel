@@ -6,4 +6,4 @@ license.workspace = true
 
 [dependencies]
 fsp = { path = "../fsp" }
-block = { path = "../fsp" }
+block = { path = "../block" }

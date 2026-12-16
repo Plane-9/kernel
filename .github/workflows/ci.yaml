@@ -42,3 +42,7 @@ jobs:
             usr -> ../target/user
       - run: ./scripts/build-user.sh
       - run: cargo build --release --locked
+      - name: Install QEMU
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86
+      - name: Smoke test
+        run: ./scripts/smoke-test.sh

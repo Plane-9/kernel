@@ -3,4 +3,5 @@
 //! Providers that need kernel services, so they cannot live in `plane9-fs`.
 
 pub mod dev;
+pub mod ext4;
 pub mod proc;

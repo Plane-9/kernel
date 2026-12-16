@@ -232,30 +232,6 @@ pub fn probe_all() -> Vec<VirtioDisk> {
 pub fn register_all() {
     for disk in probe_all() {
         let disk = Arc::new(disk);
-
-        match Ext4::mount(disk.clone()) {
-            Ok(fs) => {
-                kok!("virtio-blk mounted as ext4");
-                kinfo!("ext4 superblock: {:?}", fs.superblock());
-                let root = fs.read_inode(ROOT_INODE).expect("root inode");
-                kok!(
-                    "ext4 mounted, root is {:?}, mode {:o}",
-                    root.kind(),
-                    root.mode
-                );
-
-                let mut buf = vec![0u8; 10];
-                match fs
-                    .read_inode(13)
-                    .map(|inode| fs.read_at(&inode, 0, &mut buf))
-                {
-                    Ok(_) => kinfo!("Read data: {:?}", String::from_utf8_lossy(&buf)),
-                    Err(e) => kerror!("Failed to read data: {:?}", e),
-                }
-            }
-            Err(e) => kerror!("virtio-blk mount failed: {:?}", e),
-        }
-
         match register_disk("blk", disk) {
             Ok(name) => kok!("registered /dev/{}", name),
             Err(e) => kerror!("registering virtio-blk failed: {:?}", e),

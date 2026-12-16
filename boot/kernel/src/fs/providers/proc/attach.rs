@@ -116,7 +116,7 @@ pub fn detach(pid: u64, args: &[&str]) -> Result<()> {
 /// Parses `//:provider[/args]`.
 fn provider_spec(value: &str) -> Option<AttachSpec> {
     let rest = value.strip_prefix("//:")?;
-    let (provider, args) = rest.split_once('/').unwrap_or((rest, ""));
+    let (provider, args) = rest.split_once("/:").unwrap_or((rest, ""));
     if provider.is_empty() {
         return None;
     }

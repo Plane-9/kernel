@@ -9,6 +9,14 @@ const DATA: usize = 0;
 const CTRL: usize = 1;
 
 static NEXT: spin::Mutex<BTreeMap<&'static str, u32>> = spin::Mutex::new(BTreeMap::new());
+static DISKS: spin::Mutex<BTreeMap<String, Arc<dyn BlockDevice>>> =
+    spin::Mutex::new(BTreeMap::new());
+
+/// Accepts "blk0p1" or "/dev/blk0p1".
+pub fn find_disk(name: &str) -> Option<Arc<dyn BlockDevice>> {
+    let name = name.strip_prefix("/dev/").unwrap_or(name);
+    DISKS.lock().get(name).cloned()
+}
 
 struct Storage {
     disk: Arc<dyn BlockDevice>,
@@ -121,9 +129,15 @@ pub fn register_disk(prefix: &'static str, disk: Arc<dyn BlockDevice>) -> Result
     let name = format!("{prefix}{index}");
     let write_lock = Arc::new(spin::Mutex::new(()));
 
-    let add = |name: &str, disk: Arc<dyn BlockDevice>| {
+    let add = |name: &str, disk: Arc<dyn BlockDevice>| -> Result<()> {
         let write_lock = write_lock.clone();
-        super::register(name, Arc::new(Storage { disk, write_lock }))
+        let storage = Storage {
+            disk: disk.clone(),
+            write_lock,
+        };
+        super::register(name, Arc::new(storage))?;
+        DISKS.lock().insert(String::from(name), disk);
+        Ok(())
     };
 
     add(&name, disk.clone())?;

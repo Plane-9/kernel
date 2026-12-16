@@ -1,5 +1,5 @@
 //! Kernel timekeeping
-//! 
+//!
 //! Assumes UTC.
 
 #![cfg_attr(not(test), no_std)]
@@ -53,6 +53,16 @@ pub fn init(hz: NonZeroU32) -> Result<(), RtcError> {
 
 pub fn tick() {
     TICKS.increment();
+}
+
+pub fn ticks() -> u64 {
+    TICKS.get()
+}
+
+pub fn duration_to_ticks(duration: Duration) -> u64 {
+    let hz = u128::from(system().hz.get());
+    let ticks = (duration.as_nanos() * hz).div_ceil(1_000_000_000);
+    u64::try_from(ticks).unwrap_or(u64::MAX)
 }
 
 /// Time counted by the timer since it started.

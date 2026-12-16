@@ -65,6 +65,9 @@ impl Superblock {
         if sb.blocks_per_group == 0 || sb.inodes_per_group == 0 || sb.inode_size < 128 {
             return Err(Ext4Error::Corrupt("zero or tiny geometry field"));
         }
+        if wide && sb.desc_size < 64 {
+            return Err(Ext4Error::Corrupt("tiny group descriptor"));
+        }
         Ok(sb)
     }
 

@@ -4,12 +4,14 @@ use block::BlockDevice;
 use crate::{
     bytes::read_bytes,
     error::{Ext4Error, Result},
+    extent,
     group_desc::GroupDesc,
     inode::Inode,
     superblock::{SUPERBLOCK_OFFSET, SUPERBLOCK_SIZE, Superblock},
 };
 
 pub const ROOT_INODE: u32 = 2;
+const MAX_IO: u64 = 64 * 1024;
 
 pub struct Ext4 {
     dev: Arc<dyn BlockDevice>,
@@ -58,6 +60,56 @@ impl Ext4 {
         let mut raw = vec![0u8; self.sb.inode_size as usize];
         read_bytes(&*self.dev, off, &mut raw)?;
         Inode::parse(&raw)
+    }
+
+    fn read_from_block(&self, block: u64, skip: u64, out: &mut [u8]) -> Result<()> {
+        let bs = self.sb.block_size as u64;
+        let off = block
+            .checked_mul(bs)
+            .and_then(|o| o.checked_add(skip))
+            .ok_or(Ext4Error::Corrupt("block offset overflows"))?;
+        let fs_end = self.sb.blocks_count.saturating_mul(bs);
+        if off
+            .checked_add(out.len() as u64)
+            .is_none_or(|end| end > fs_end)
+        {
+            return Err(Ext4Error::Corrupt("block beyond filesystem"));
+        }
+        read_bytes(&*self.dev, off, out)
+    }
+
+    /// Returns the number of bytes read
+    pub fn read_at(&self, inode: &Inode, offset: u64, buf: &mut [u8]) -> Result<usize> {
+        if inode.is_inline() || !inode.uses_extents() {
+            return Err(Ext4Error::UnsupportedInode(inode.flags));
+        }
+        if offset >= inode.size {
+            return Ok(0);
+        }
+
+        let bs = self.sb.block_size as u64;
+        let total = (inode.size - offset).min(buf.len() as u64) as usize;
+        let mut done = 0;
+
+        while done < total {
+            let pos = offset + done as u64;
+            let run = extent::lookup(&inode.block, bs as usize, pos / bs, |b, out| {
+                self.read_from_block(b, 0, out)
+            })?;
+            let skip = pos % bs;
+            let n = (run.len * bs - skip).min((total - done) as u64).min(MAX_IO) as usize;
+            if n == 0 {
+                return Err(Ext4Error::Corrupt("empty extent run"));
+            }
+
+            let out = &mut buf[done..done + n];
+            match run.phys {
+                Some(block) => self.read_from_block(block, skip, out)?,
+                None => out.fill(0),
+            }
+            done += n;
+        }
+        Ok(done)
     }
 
     pub fn superblock(&self) -> &Superblock {

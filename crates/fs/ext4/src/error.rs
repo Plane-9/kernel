@@ -5,6 +5,7 @@ pub enum Ext4Error {
     BadMagic,
     Corrupt(&'static str),
     Unsupported(u32),
+    UnsupportedInode(u32),
     Io(FileSystemError),
 }
 impl From<FileSystemError> for Ext4Error {
@@ -21,6 +22,7 @@ impl From<Ext4Error> for FileSystemError {
             Ext4Error::BadMagic => FileSystemError::InvalidData,
             Ext4Error::Corrupt(_) => FileSystemError::InvalidData,
             Ext4Error::Unsupported(_) => FileSystemError::InvalidData,
+            Ext4Error::UnsupportedInode(_) => FileSystemError::InvalidData,
             Ext4Error::Io(e) => e,
         }
     }

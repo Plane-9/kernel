@@ -3,6 +3,7 @@ extern crate alloc;
 
 mod bytes;
 mod error;
+mod extent;
 mod features;
 mod fs;
 mod group_desc;

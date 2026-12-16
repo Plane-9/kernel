@@ -1,0 +1,9 @@
+[package]
+name = "sched"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+
+[dependencies]
+vfs = { path = "../../fs/vfs" }
+spin.workspace = true

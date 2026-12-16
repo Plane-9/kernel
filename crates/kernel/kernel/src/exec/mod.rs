@@ -1,6 +1,6 @@
 use alloc::{sync::Arc, vec::Vec};
 use galadriel::PAGE_SIZE;
-use vfs::Path;
+use vfs::{FileSystemError, Path};
 use x86_64::{
     VirtAddr,
     structures::paging::{Page, PageTableFlags, Size4KiB, mapper::MapToError},
@@ -22,6 +22,7 @@ const STACK_BOTTOM: u64 = USER_STACK_TOP - USER_STACK_PAGES * PAGE_SIZE;
 pub enum ExecError {
     Elf(galadriel::ElfError),
     Map(MapToError<Size4KiB>),
+    Io(FileSystemError),
     WritableExecutable,
     LoadFailed,
     OutsideUserWindow,
@@ -269,4 +270,14 @@ mod tests {
             Err(ExecError::WritableExecutable)
         ));
     }
+}
+
+pub fn spawn_path(name: &str, path: &Path, args: &[&str]) -> Result<u64, ExecError> {
+    let image: Arc<[u8]> = Arc::from(fs::read_to_end(path).map_err(|e| ExecError::Io(e))?);
+    let mut argv = Vec::new();
+    for arg in core::iter::once(name).chain(args.iter().copied()) {
+        argv.extend_from_slice(arg.as_bytes());
+        argv.push(0);
+    }
+    spawn_elf(name, image, argv)
 }

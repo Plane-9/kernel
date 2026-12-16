@@ -20,7 +20,6 @@ mod syscall;
 mod task;
 mod time;
 
-use alloc::sync::Arc;
 use bootloader_api::{BootInfo, info::MemoryRegions};
 use vfs::{NodeData, Path};
 use x86_64::{VirtAddr, registers::control::Cr3};
@@ -100,11 +99,13 @@ pub fn main(boot_info: &'static mut BootInfo) {
         load_program(&alloc::format!("/bin/{name}"), program);
     }
 
-    let image = Arc::from(userbin::get("init").expect("init not found in userbin"));
-    let args = b"init\0";
-    let pid = exec::spawn_elf("init", image, args.to_vec()).expect("failed to spawn init");
+    let init = exec::spawn_path("init", &Path::new("/bin/init").unwrap(), &[])
+        .expect("failed to spawn init");
     kok!("init started");
-    let code = task::wait(pid);
+
+    input::spawn_service();
+
+    let code = task::idle_until_exit(init);
     panic!("init exited: {code:?}");
 }
 

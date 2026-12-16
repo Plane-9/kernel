@@ -10,7 +10,7 @@ members = [
 #    "crates/task/scheduler",
     "crates/execution/galadriel",
     "crates/execution/userbin",
-    "crates/abi",
+    "crates/abi", "crates/execution/sched",
 ]
 default-members = ["."]
 exclude = ["usr"]

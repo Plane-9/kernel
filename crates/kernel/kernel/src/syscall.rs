@@ -283,6 +283,7 @@ fn exec_errno(e: crate::exec::ExecError) -> i64 {
         Elf(_) | OutsideUserWindow | WritableExecutable => ENOEXEC,
         LoadFailed => EFAULT,
         Map(_) | NoMemory => ENOMEM,
+        Io(_) => EIO,
         ArgsTooBig => E2BIG,
         ArgsNotTerminated => EINVAL,
     }

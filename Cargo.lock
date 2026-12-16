@@ -183,6 +183,11 @@ dependencies = [
 [[package]]
 name = "console"
 version = "0.1.0"
+dependencies = [
+ "noto-sans-mono-bitmap",
+ "spin",
+ "x86_64",
+]
 
 [[package]]
 name = "const-oid"
@@ -441,13 +446,14 @@ version = "0.1.0"
 dependencies = [
  "abi",
  "bootloader_api",
+ "console",
  "galadriel",
  "lazy_static",
  "memory",
- "noto-sans-mono-bitmap",
  "pc-keyboard",
  "pic8259",
  "ramfs",
+ "sched",
  "spin",
  "uart_16550",
  "userbin",
@@ -719,6 +725,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e885ed64c91774b671612cb99dda2ede3738b0aa2d39a85a1471b20bf09eabe0"
 dependencies = [
  "zerocopy",
+]
+
+[[package]]
+name = "sched"
+version = "0.1.0"
+dependencies = [
+ "spin",
+ "vfs",
 ]
 
 [[package]]

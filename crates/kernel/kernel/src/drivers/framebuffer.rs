@@ -3,42 +3,6 @@
 use bootloader_api::info::{FrameBuffer, PixelFormat};
 use console::Color;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum FontSize {
-    Size16 = 16,
-    Size20 = 20,
-    Size24 = 24,
-    Size32 = 32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum FontWeight {
-    Light,
-    Regular,
-    Bold,
-}
-
-impl From<FontSize> for noto_sans_mono_bitmap::RasterHeight {
-    fn from(size: FontSize) -> Self {
-        match size {
-            FontSize::Size16 => noto_sans_mono_bitmap::RasterHeight::Size16,
-            FontSize::Size20 => noto_sans_mono_bitmap::RasterHeight::Size20,
-            FontSize::Size24 => noto_sans_mono_bitmap::RasterHeight::Size24,
-            FontSize::Size32 => noto_sans_mono_bitmap::RasterHeight::Size32,
-        }
-    }
-}
-
-impl From<FontWeight> for noto_sans_mono_bitmap::FontWeight {
-    fn from(weight: FontWeight) -> Self {
-        match weight {
-            FontWeight::Light => noto_sans_mono_bitmap::FontWeight::Light,
-            FontWeight::Regular => noto_sans_mono_bitmap::FontWeight::Regular,
-            FontWeight::Bold => noto_sans_mono_bitmap::FontWeight::Bold,
-        }
-    }
-}
-
 pub struct FramebufferWriter {
     buffer: &'static mut [u8],
     width: usize,

@@ -26,8 +26,8 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 }
 
 /// This function is called on panic.
-#[panic_handler]
 #[cfg(not(test))]
+#[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     // Call the panic handler of the kernel crate
     kernel::panic_handler(info);

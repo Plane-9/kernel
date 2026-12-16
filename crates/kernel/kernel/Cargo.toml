@@ -9,7 +9,6 @@ bootloader_api.workspace = true
 x86_64.workspace = true
 spin.workspace = true
 uart_16550 = "0.8.0"
-noto-sans-mono-bitmap = { version = "0.3", features = ["font_weights_all", "raster_heights_all"] }
 lazy_static = { version = "1.5.1", features = ["spin_no_std"] }
 virtio-drivers = { version = "0.13", default-features = false, features = ["alloc"] }
 pic8259 = "0.11.0"
@@ -19,5 +18,6 @@ console = { path = "../../console" }
 vfs = { path = "../../fs/vfs" }
 ramfs = { path = "../../fs/ramfs" }
 galadriel = { path = "../../execution/galadriel" }
-abi = { path = "../../abi" }
+sched = { path = "../../execution/sched" }
 userbin = { path = "../../execution/userbin" }
+abi = { path = "../../abi" }

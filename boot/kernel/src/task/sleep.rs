@@ -11,7 +11,7 @@ pub fn sleep(duration: Duration) {
     if duration.is_zero() {
         return;
     }
-    
+
     // One extra tick, because the current one is already partly over.
     let ticks = time::duration_to_ticks(duration).saturating_add(1);
     sleep_until(time::ticks().saturating_add(ticks));

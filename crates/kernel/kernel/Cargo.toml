@@ -15,6 +15,7 @@ virtio-drivers = { version = "0.13", default-features = false, features = ["allo
 pic8259 = "0.11.0"
 pc-keyboard = "0.7.0"
 memory = { path = "../../memory" }
+console = { path = "../../console" }
 vfs = { path = "../../fs/vfs" }
 ramfs = { path = "../../fs/ramfs" }
 galadriel = { path = "../../execution/galadriel" }

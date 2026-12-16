@@ -1,14 +1,12 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
-}
+#![no_std]
+extern crate alloc;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+mod ansi;
+mod color;
+mod colorize;
+mod console;
+pub mod font;
+mod screen;
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-}
+pub use crate::{console::Console, screen::Screen};
+pub use color::Color;

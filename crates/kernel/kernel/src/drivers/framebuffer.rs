@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
-mod color;
-pub use color::Color;
-
 use bootloader_api::info::{FrameBuffer, PixelFormat};
-use noto_sans_mono_bitmap::{get_raster, get_raster_width};
+use console::Color;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FontSize {
@@ -49,9 +46,6 @@ pub struct FramebufferWriter {
     stride: usize,
     bytes_per_pixel: usize,
     pixel_format: PixelFormat,
-
-    font_weight: FontWeight,
-    font_size: FontSize,
 }
 
 impl FramebufferWriter {
@@ -65,9 +59,6 @@ impl FramebufferWriter {
             stride: info.stride,
             bytes_per_pixel: info.bytes_per_pixel,
             pixel_format: info.pixel_format,
-
-            font_weight: FontWeight::Regular,
-            font_size: FontSize::Size16,
         }
     }
 
@@ -204,75 +195,6 @@ impl FramebufferWriter {
         } else {
             (0..height).rev().for_each(&mut copy_row);
         }
-    }
-
-    pub fn write_char(
-        &mut self,
-        x: usize,
-        y: usize,
-        c: char,
-        foreground: Color,
-        background: Color,
-    ) {
-        let Some(raster) = get_raster(c, self.font_weight.into(), self.font_size.into()) else {
-            return;
-        };
-        if self.encode(foreground).is_none() {
-            return;
-        }
-
-        let bpp = self.bytes_per_pixel;
-        let rows = raster.raster();
-        let (width, height) = self.clip(x, y, raster.width(), rows.len());
-
-        for (row_idx, row) in rows.iter().take(height).enumerate() {
-            let mut offset = self.offset(x, y + row_idx);
-            for &intensity in row.iter().take(width) {
-                let color = background.lerp(&foreground, intensity);
-                let pixel = self.encode(color).unwrap();
-                self.buffer[offset..offset + bpp].copy_from_slice(&pixel[..bpp]);
-                offset += bpp;
-            }
-        }
-    }
-
-    pub fn char_width(&self) -> usize {
-        get_raster_width(self.font_weight.into(), self.font_size.into())
-    }
-
-    pub fn char_height(&self) -> usize {
-        self.font_size as usize
-    }
-
-    pub fn write_string(
-        &mut self,
-        x: usize,
-        y: usize,
-        s: &str,
-        foreground: Color,
-        background: Color,
-    ) {
-        let mut curr_x = x;
-        for c in s.chars() {
-            self.write_char(curr_x, y, c, foreground, background);
-            curr_x += self.char_width();
-        }
-    }
-
-    pub fn set_font_weight(&mut self, weight: FontWeight) {
-        self.font_weight = weight;
-    }
-
-    pub fn set_font_size(&mut self, size: FontSize) {
-        self.font_size = size;
-    }
-
-    pub fn font_weight(&self) -> FontWeight {
-        self.font_weight
-    }
-
-    pub fn font_size(&self) -> FontSize {
-        self.font_size
     }
 
     pub fn width(&self) -> usize {

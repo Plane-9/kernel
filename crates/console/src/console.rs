@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use alloc::{vec, vec::Vec};
-use core::cell::{Ref, RefCell, RefMut};
+use alloc::{boxed::Box, vec, vec::Vec};
+use core::cell::RefCell;
 
 use crate::{
-    console::ansi::{self, AnsiAction, AnsiParser},
-    drivers::framebuffer::{Color, FontSize, FontWeight, FramebufferWriter},
+    ansi::{self, AnsiAction, AnsiParser},
+    color::Color,
+    font::Font,
+    screen::Screen,
 };
 
-const TAB_WIDTH: usize = 8;
+const TAB_WIDTH: u64 = 8;
 
 /// A single character cell of the console grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,14 +34,14 @@ impl Cell {
     }
 }
 
-pub struct Console {
-    inner: RefCell<ConsoleInner>,
+pub struct Console<S: Screen> {
+    inner: RefCell<ConsoleInner<S>>,
 }
 
-impl Console {
-    pub fn new(writer: FramebufferWriter) -> Self {
+impl<S: Screen> Console<S> {
+    pub fn new(screen: S, font: Box<dyn Font>) -> Self {
         Self {
-            inner: RefCell::new(ConsoleInner::new(writer)),
+            inner: RefCell::new(ConsoleInner::new(screen, font)),
         }
     }
 
@@ -55,7 +57,7 @@ impl Console {
 
     /// Writes `s` starting at `(x, y)` without moving the cursor.
     /// ANSI sequences are not interpreted; text is clipped at the end of the row.
-    pub fn write_at(&self, x: usize, y: usize, s: &str) {
+    pub fn write_at(&self, x: u64, y: u64, s: &str) {
         self.inner.borrow_mut().write_at(x, y, s);
     }
 
@@ -80,7 +82,7 @@ impl Console {
     }
 
     /// Clears row `y`. The cursor does not move.
-    pub fn clear_row(&self, y: usize) {
+    pub fn clear_row(&self, y: u64) {
         self.inner.borrow_mut().clear_row(y);
     }
 
@@ -101,19 +103,19 @@ impl Console {
     }
 
     /// Replaces the cell at `(x, y)` and redraws it. Out-of-bounds writes are ignored.
-    pub fn set_cell(&self, x: usize, y: usize, cell: Cell) {
+    pub fn set_cell(&self, x: u64, y: u64, cell: Cell) {
         self.inner.borrow_mut().set_cell(x, y, cell);
     }
 
     // ---- Cursor -----------------------------------------------------------
 
     /// Returns the cursor position as `(x, y)`, always inside the grid.
-    pub fn cursor_position(&self) -> (usize, usize) {
+    pub fn cursor_position(&self) -> (u64, u64) {
         self.inner.borrow().cursor_position()
     }
 
     /// Moves the cursor, clamped to the grid.
-    pub fn set_cursor_position(&self, x: usize, y: usize) {
+    pub fn set_cursor_position(&self, x: u64, y: u64) {
         self.inner.borrow_mut().set_cursor_position(x, y);
     }
 
@@ -141,25 +143,25 @@ impl Console {
 
     // ---- Geometry / font --------------------------------------------------
 
-    pub fn cols(&self) -> usize {
+    pub fn cols(&self) -> u64 {
         self.inner.borrow().cols
     }
 
-    pub fn rows(&self) -> usize {
+    pub fn rows(&self) -> u64 {
         self.inner.borrow().rows
     }
 
     /// Returns `(cols, rows)`.
-    pub fn dimensions(&self) -> (usize, usize) {
+    pub fn dimensions(&self) -> (u64, u64) {
         let inner = self.inner.borrow();
         (inner.cols, inner.rows)
     }
 
-    pub fn set_font_size(&self, font_size: FontSize) {
+    pub fn set_font_size(&self, font_size: u16) {
         self.inner.borrow_mut().set_font_size(font_size);
     }
 
-    pub fn set_font_weight(&self, font_weight: FontWeight) {
+    pub fn set_font_weight(&self, font_weight: u16) {
         self.inner.borrow_mut().set_font_weight(font_weight);
     }
 
@@ -167,26 +169,16 @@ impl Console {
     pub fn redraw(&self) {
         self.inner.borrow_mut().redraw();
     }
-
-    pub fn writer(&self) -> Ref<'_, FramebufferWriter> {
-        Ref::map(self.inner.borrow(), |inner| &inner.writer)
-    }
-
-    /// Direct framebuffer access. Anything drawn here bypasses the cell grid
-    /// and will be overwritten by the next `redraw` or scroll.
-    pub fn writer_mut(&self) -> RefMut<'_, FramebufferWriter> {
-        RefMut::map(self.inner.borrow_mut(), |inner| &mut inner.writer)
-    }
 }
 
-struct ConsoleInner {
-    writer: FramebufferWriter,
-    cols: usize,
-    rows: usize,
-    /// May equal `cols`: a "pending wrap" after writing the last column.
-    /// The wrap happens when the next printable character arrives.
-    cursor_x: usize,
-    cursor_y: usize,
+struct ConsoleInner<S: Screen> {
+    screen: S,
+    font: Box<dyn Font>,
+
+    cols: u64,
+    rows: u64,
+    cursor_x: u64,
+    cursor_y: u64,
     lines: Vec<Vec<Cell>>,
 
     ansi: AnsiParser,
@@ -197,20 +189,23 @@ struct ConsoleInner {
     default_background: Color,
 }
 
-impl ConsoleInner {
-    fn new(writer: FramebufferWriter) -> Self {
-        let cols = writer.width() / writer.char_width();
-        let rows = writer.height() / writer.char_height();
+impl<S: Screen> ConsoleInner<S> {
+    fn new(screen: S, font: Box<dyn Font>) -> Self {
+        let (width, height) = screen.dimensions();
+        let cols = width / font.char_width();
+        let rows = height / font.char_height();
         let foreground = Color::WHITE;
         let background = Color::BLACK;
 
         Self {
-            writer,
+            screen,
+            font,
+
             cols,
             rows,
             cursor_x: 0,
             cursor_y: 0,
-            lines: vec![vec![Cell::blank(foreground, background); cols]; rows],
+            lines: vec![vec![Cell::blank(foreground, background); cols as usize]; rows as usize],
 
             ansi: AnsiParser::new(),
 
@@ -227,23 +222,35 @@ impl ConsoleInner {
 
     // ---- Drawing ----------------------------------------------------------
 
-    fn draw_cell(&mut self, x: usize, y: usize) {
-        let cell = self.lines[y][x];
-        let width = self.writer.char_width();
-        let height = self.writer.char_height();
+    fn draw_cell(&mut self, x: u64, y: u64) {
+        let cell = self.lines[y as usize][x as usize];
+        let width = self.font.char_width();
+        let height = self.font.char_height();
         let (px, py) = (x * width, y * height);
 
         if cell.character.is_whitespace() {
-            self.writer
-                .fill_rectangle(px, py, width, height, cell.background);
-        } else {
-            self.writer
-                .write_char(px, py, cell.character, cell.foreground, cell.background);
+            self.screen
+                .fill_rect(px, py, width, height, cell.background);
+            return;
+        }
+
+        let raster = self
+            .font
+            .get_raster(cell.character)
+            .unwrap_or_else(|| self.font.unknown_char_raster());
+
+        for ry in 0..raster.height {
+            for rx in 0..raster.width {
+                let pixel = raster.bitmap[(ry * raster.width + rx) as usize];
+                let color = cell.background.mix(&cell.foreground, pixel as f32 / 255.0);
+
+                self.screen.put_pixel(px + rx, py + ry, color);
+            }
         }
     }
 
     fn redraw(&mut self) {
-        self.writer.clear_with(self.default_background);
+        self.screen.clear(self.default_background);
         for y in 0..self.rows {
             for x in 0..self.cols {
                 self.draw_cell(x, y);
@@ -257,20 +264,20 @@ impl ConsoleInner {
         self.lines.get(y)?.get(x).copied()
     }
 
-    fn set_cell(&mut self, x: usize, y: usize, cell: Cell) {
-        if x >= self.cols || y >= self.rows || self.lines[y][x] == cell {
+    fn set_cell(&mut self, x: u64, y: u64, cell: Cell) {
+        if x >= self.cols || y >= self.rows || self.lines[y as usize][x as usize] == cell {
             return;
         }
-        self.lines[y][x] = cell;
+        self.lines[y as usize][x as usize] = cell;
         self.draw_cell(x, y);
     }
 
-    fn write_at(&mut self, x: usize, y: usize, s: &str) {
+    fn write_at(&mut self, x: u64, y: u64, s: &str) {
         if y >= self.rows {
             return;
         }
         for (i, c) in s.chars().enumerate() {
-            let x = x + i;
+            let x = x + i as u64;
             if x >= self.cols {
                 break;
             }
@@ -280,11 +287,11 @@ impl ConsoleInner {
 
     // ---- Cursor -----------------------------------------------------------
 
-    fn cursor_position(&self) -> (usize, usize) {
+    fn cursor_position(&self) -> (u64, u64) {
         (self.cursor_x.min(self.cols - 1), self.cursor_y)
     }
 
-    fn set_cursor_position(&mut self, x: usize, y: usize) {
+    fn set_cursor_position(&mut self, x: u64, y: u64) {
         self.cursor_x = x.min(self.cols - 1);
         self.cursor_y = y.min(self.rows - 1);
     }
@@ -371,7 +378,7 @@ impl ConsoleInner {
                 }
             }
             AnsiAction::CursorPosition(x, y) => {
-                self.set_cursor_position((x - 1) as usize, (y - 1) as usize);
+                self.set_cursor_position((x - 1) as u64, (y - 1) as u64);
             }
         }
     }
@@ -398,13 +405,13 @@ impl ConsoleInner {
         }
 
         let (x, y) = (self.cursor_x, self.cursor_y);
-        let removed = self.lines[y][x].character;
+        let removed = self.lines[y as usize][x as usize].character;
         let blank = self.blank();
         self.set_cell(x, y, blank);
         Some(removed)
     }
 
-    fn clear_range(&mut self, y: usize, from_x: usize) {
+    fn clear_range(&mut self, y: u64, from_x: u64) {
         if y >= self.rows {
             return;
         }
@@ -414,7 +421,7 @@ impl ConsoleInner {
         }
     }
 
-    fn clear_row(&mut self, y: usize) {
+    fn clear_row(&mut self, y: u64) {
         self.clear_range(y, 0);
     }
 
@@ -427,7 +434,7 @@ impl ConsoleInner {
         for line in &mut self.lines {
             line.fill(blank);
         }
-        self.writer.clear_with(self.background);
+        self.screen.clear(self.background);
         self.cursor_x = 0;
         self.cursor_y = 0;
     }
@@ -435,50 +442,48 @@ impl ConsoleInner {
     fn scroll_up(&mut self) {
         let blank = self.blank();
         self.lines.remove(0);
-        self.lines.push(vec![blank; self.cols]);
+        self.lines.push(vec![blank; self.cols as usize]);
 
         // Only the text area is scrolled: the framebuffer height may not be
         // a multiple of the character height.
-        let char_height = self.writer.char_height();
-        let text_width = self.cols * self.writer.char_width();
+        let char_height = self.font.char_height();
+        let text_width = self.cols * self.font.char_width();
         let last_row_y = (self.rows - 1) * char_height;
 
-        self.writer
-            .copy_rectangle(0, char_height, text_width, last_row_y, 0, 0);
-        self.writer
-            .fill_rectangle(0, last_row_y, text_width, char_height, self.background);
+        self.screen
+            .copy_rect(0, char_height, text_width, last_row_y, 0, 0);
+        self.screen
+            .fill_rect(0, last_row_y, text_width, char_height, self.background);
     }
 
     // ---- Font -------------------------------------------------------------
 
-    fn set_font_size(&mut self, font_size: FontSize) {
-        if self.writer.font_size() == font_size {
-            return;
-        }
-        self.writer.set_font_size(font_size);
+    fn set_font_size(&mut self, size: u16) {
+        self.font.set_size(size);
         self.resize();
     }
 
-    fn set_font_weight(&mut self, font_weight: FontWeight) {
-        if self.writer.font_weight() == font_weight {
-            return;
-        }
-        self.writer.set_font_weight(font_weight);
+    fn set_font_weight(&mut self, weight: u16) {
+        self.font.set_weight(weight);
         self.resize();
     }
 
     /// Rebuilds the grid for the current font metrics, keeping as much content
     /// as fits (the cursor's row stays visible), then redraws.
     fn resize(&mut self) {
-        let cols = self.writer.width() / self.writer.char_width();
-        let rows = self.writer.height() / self.writer.char_height();
+        let (width, height) = self.screen.dimensions();
+        let cols = width / self.font.char_width();
+        let rows = height / self.font.char_height();
         let blank = Cell::blank(self.default_foreground, self.default_background);
 
         let first_row = (self.cursor_y + 1).saturating_sub(rows);
-        let mut lines = vec![vec![blank; cols]; rows];
-        for (new, old) in lines.iter_mut().zip(self.lines.iter().skip(first_row)) {
-            let n = cols.min(old.len());
-            new[..n].copy_from_slice(&old[..n]);
+        let mut lines = vec![vec![blank; cols as usize]; rows as usize];
+        for (new, old) in lines
+            .iter_mut()
+            .zip(self.lines.iter().skip(first_row as usize))
+        {
+            let n = cols.min(old.len() as u64);
+            new[..n as usize].copy_from_slice(&old[..n as usize]);
         }
 
         self.lines = lines;
@@ -490,7 +495,7 @@ impl ConsoleInner {
     }
 }
 
-impl core::fmt::Write for Console {
+impl<S: Screen> core::fmt::Write for Console<S> {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
         self.write_string(s);
         Ok(())

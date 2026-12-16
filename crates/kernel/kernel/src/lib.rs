@@ -10,7 +10,7 @@ extern crate alloc;
 mod log;
 
 mod arch;
-mod console;
+mod cons;
 mod drivers;
 mod exec;
 mod fs;
@@ -27,10 +27,7 @@ use x86_64::{VirtAddr, registers::control::Cr3};
 
 use crate::{
     arch::{gdt, interrupts},
-    drivers::{
-        framebuffer::{FontSize, FramebufferWriter},
-        virtio,
-    },
+    drivers::{framebuffer::FramebufferWriter, virtio},
 };
 
 pub fn halt_loop() -> ! {
@@ -140,9 +137,8 @@ fn start_console(framebuffer: &'static mut bootloader_api::info::FrameBuffer) {
     let mut writer = FramebufferWriter::new(framebuffer);
     writer.clear();
 
-    // The Terminal provides a higher-level interface for writing text to the framebuffer, including handling colors and cursor position
-    let console = console::Console::new(writer);
-    console.set_font_size(FontSize::Size20);
-    console::init(console); // Initialize the global terminal for use in the kernel
-    kok!("console initialized: {:?}", console::dimensions());
+    cons::init(writer);
+    kok!("console initialized");
+
+    cons::set_font_size(20);
 }

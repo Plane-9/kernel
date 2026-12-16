@@ -1,13 +1,12 @@
 use alloc::{collections::VecDeque, string::String, sync::Arc};
+use crate::{cons, print, println};
 
 use crate::{
-    console,
     fs::{
         Result,
         providers::dev::{Device, registry},
     },
     input::{Key, Keyboard},
-    print, println,
 };
 
 pub struct Cons {
@@ -32,7 +31,7 @@ impl Cons {
                 }
                 Ok(Key::Backspace) => {
                     if line.pop().is_some() {
-                        console::backspace();
+                        cons::backspace();
                     }
                 }
                 Ok(Key::Control('d')) if line.is_empty() => return None,

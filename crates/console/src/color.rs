@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MPL-2.0
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Color {
     pub r: u8,
@@ -37,8 +35,6 @@ impl Color {
         Color { r, g, b }
     }
 
-    /// Integer blend: `amount` 0 gives `self`, 255 gives `other`.
-    /// Avoids floats, which are software-emulated on the kernel target.
     pub fn lerp(&self, other: &Color, amount: u8) -> Color {
         let a = amount as u16;
         let blend =

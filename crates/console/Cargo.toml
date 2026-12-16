@@ -5,3 +5,6 @@ edition = "2024"
 license.workspace = true
 
 [dependencies]
+x86_64.workspace = true
+spin.workspace = true
+noto-sans-mono-bitmap = { version = "0.3", features = ["font_weights_all", "raster_heights_all"] }

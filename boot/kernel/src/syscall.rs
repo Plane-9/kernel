@@ -1,3 +1,5 @@
+use core::time::Duration;
+
 use abi::{
     DirEntry, NAME_MAX, Stat,
     errno::*,
@@ -14,7 +16,6 @@ use crate::{
     arch::syscall::TrapFrame,
     fs::{self, DIR_PERMS, FILE_PERMS, File, PathExt, SYMLINK_PERMS},
     task::{self, Fd},
-    time::TICKS_PER_SECOND,
 };
 
 type SysResult = Result<u64, i64>;
@@ -510,7 +511,7 @@ fn sys_yield() -> SysResult {
 }
 
 fn sys_sleep(ms: u64) -> SysResult {
-    task::sleep(ms * (TICKS_PER_SECOND / 1000));
+    task::sleep(Duration::from_millis(ms));
     Ok(0)
 }
 

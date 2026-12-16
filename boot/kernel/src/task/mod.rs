@@ -1,4 +1,4 @@
-use core::sync::atomic::{AtomicU64, Ordering}; // no longer needed: IDLE static is gone, remove
+use core::time::Duration;
 
 use crate::{
     arch::{
@@ -7,7 +7,6 @@ use crate::{
     },
     fs::File,
     task::switch::switch,
-    time,
 };
 use alloc::{boxed::Box, collections::VecDeque, sync::Arc, vec::Vec};
 use memory::{self, space::AddressSpace};
@@ -28,7 +27,7 @@ pub use sleep::{sleep, wake_expired};
 pub type FdTable = sched::FdTable<File>;
 type Resources = sched::Resources<File>;
 
-const TIME_SLICE: u64 = time::TICKS_PER_SECOND / 100;
+const TIME_SLICE: Duration = Duration::from_millis(10);
 const STACK_SIZE: usize = 64 * 1024;
 
 struct Hw {
@@ -61,12 +60,12 @@ pub fn init() {
         space: None,
         res: Resources::new(),
     };
-    without_interrupts(|| *SCHEDULER.lock() = Some(Sched::new(boot, TIME_SLICE, time::ticks())));
+    without_interrupts(|| *SCHEDULER.lock() = Some(Sched::new(boot, TIME_SLICE, time::uptime())));
 }
 
 /// Applies the scheduler's decision to the hardware. Returns what `switch` needs.
 fn switch_from(s: &mut Sched, state: State) -> Option<(*mut u64, u64)> {
-    let Switch { prev, next } = s.switch_from(state, time::ticks())?;
+    let Switch { prev, next } = s.switch_from(state, time::uptime())?;
     let old = &mut s.get_mut(prev).unwrap().data.rsp as *mut u64;
     let next = &s.get(next).unwrap().data;
     if let Some(top) = next.stack_top {
@@ -121,7 +120,7 @@ pub fn preempt() {
             return;
         };
         let Some(s) = guard.as_mut() else { return };
-        if !s.should_preempt(time::ticks()) {
+        if !s.should_preempt(time::uptime()) {
             return;
         }
         switch_from(s, State::Ready)

@@ -1,4 +1,5 @@
-use crate::time;
+use core::time::Duration;
+
 use sched::Sleepers;
 use spin::Mutex;
 use x86_64::instructions::interrupts;
@@ -6,8 +7,14 @@ use x86_64::instructions::interrupts;
 /// Only locked with interrupts off.
 static SLEEPERS: Mutex<Sleepers> = Mutex::new(Sleepers::new());
 
-pub fn sleep(ticks: u64) {
-    sleep_until(time::ticks().saturating_add(ticks))
+pub fn sleep(duration: Duration) {
+    if duration.is_zero() {
+        return;
+    }
+    
+    // One extra tick, because the current one is already partly over.
+    let ticks = time::duration_to_ticks(duration).saturating_add(1);
+    sleep_until(time::ticks().saturating_add(ticks));
 }
 
 pub fn sleep_until(deadline: u64) {

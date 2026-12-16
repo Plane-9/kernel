@@ -6,4 +6,5 @@ license.workspace = true
 
 [dependencies]
 vfs = { path = "../../fs/vfs" }
+time = { path = "../../execution/time" }
 spin.workspace = true

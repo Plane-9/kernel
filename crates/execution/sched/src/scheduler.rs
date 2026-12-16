@@ -1,3 +1,5 @@
+use core::time::Duration;
+
 use alloc::{
     boxed::Box,
     collections::{BTreeMap, VecDeque},
@@ -66,12 +68,12 @@ pub struct Scheduler<D> {
     /// child -> (parent, code), until the parent waits for it.
     exits: BTreeMap<Id, (Id, i32)>,
     next_id: Id,
-    slice: u64,
-    slice_start: u64,
+    slice: Duration,
+    slice_start: Duration,
 }
 
 impl<D> Scheduler<D> {
-    pub fn new(boot: D, slice: u64, now: u64) -> Self {
+    pub fn new(boot: D, slice: Duration, now: Duration) -> Self {
         let mut task = Task::new("kernel", None, boot);
         task.state = State::Running;
         let mut tasks = BTreeMap::new();
@@ -127,7 +129,7 @@ impl<D> Scheduler<D> {
     }
 
     /// Picks the next task
-    pub fn switch_from(&mut self, state: State, now: u64) -> Option<Switch> {
+    pub fn switch_from(&mut self, state: State, now: Duration) -> Option<Switch> {
         assert!(
             self.current != IDLE || state == State::Ready,
             "the idle task cannot block"
@@ -148,17 +150,17 @@ impl<D> Scheduler<D> {
     }
 
     /// True when the timer IRQ should switch away from the current task.
-    pub fn should_preempt(&self, now: u64) -> bool {
+    pub fn should_preempt(&self, now: Duration) -> bool {
         self.has_ready()
-            && (self.current == IDLE || now.wrapping_sub(self.slice_start) >= self.slice)
+            && (self.current == IDLE || now.saturating_sub(self.slice_start) >= self.slice)
     }
 
     pub fn wake(&mut self, id: Id) {
-        if let Some(task) = self.tasks.get_mut(&id) {
-            if task.state == State::Blocked {
-                task.state = State::Ready;
-                self.ready.push_back(id);
-            }
+        if let Some(task) = self.tasks.get_mut(&id)
+            && task.state == State::Blocked
+        {
+            task.state = State::Ready;
+            self.ready.push_back(id);
         }
     }
 
@@ -192,7 +194,10 @@ impl<D> Scheduler<D> {
 
     pub fn record_exit(&mut self, id: Id, code: i32) {
         self.exits.retain(|_, (parent, _)| *parent != id);
-        if let Some(parent) = self.tasks[&id].parent {
+        // A dead parent can never wait, so a record for it would stay forever.
+        if let Some(parent) = self.tasks[&id].parent
+            && self.get(parent).is_some_and(|p| p.state != State::Dead)
+        {
             self.exits.insert(id, (parent, code));
         }
     }
@@ -212,6 +217,14 @@ impl<D> Scheduler<D> {
 mod tests {
     use super::*;
 
+    fn ms(millis: u64) -> Duration {
+        Duration::from_millis(millis)
+    }
+
+    fn new_scheduler() -> Scheduler<()> {
+        Scheduler::new((), ms(10), ms(0))
+    }
+
     fn spawn(s: &mut Scheduler<()>, name: &str) -> Id {
         let parent = s.current();
         s.insert(Box::new(Task::new(name, Some(parent), ())))
@@ -219,40 +232,40 @@ mod tests {
 
     #[test]
     fn round_robin() {
-        let mut s = Scheduler::new((), 10, 0);
+        let mut s = new_scheduler();
         let (a, b) = (spawn(&mut s, "a"), spawn(&mut s, "b"));
-        assert_eq!(s.switch_from(State::Ready, 0).unwrap().next, a);
-        assert_eq!(s.switch_from(State::Ready, 1).unwrap().next, b);
-        assert_eq!(s.switch_from(State::Ready, 2).unwrap().next, a);
+        assert_eq!(s.switch_from(State::Ready, ms(0)).unwrap().next, a);
+        assert_eq!(s.switch_from(State::Ready, ms(1)).unwrap().next, b);
+        assert_eq!(s.switch_from(State::Ready, ms(2)).unwrap().next, a);
     }
 
     #[test]
     fn idle_runs_only_when_nothing_else_can() {
-        let mut s = Scheduler::new((), 10, 0);
+        let mut s = new_scheduler();
         let a = spawn(&mut s, "a");
-        s.switch_from(State::Ready, 0);
-        assert_eq!(s.switch_from(State::Ready, 1), None); // alone: keeps running
-        assert_eq!(s.switch_from(State::Blocked, 2).unwrap().next, IDLE);
+        s.switch_from(State::Ready, ms(0));
+        assert_eq!(s.switch_from(State::Ready, ms(1)), None); // alone: keeps running
+        assert_eq!(s.switch_from(State::Blocked, ms(2)).unwrap().next, IDLE);
         s.wake(a);
-        assert!(s.should_preempt(2)); // idle is preempted immediately
+        assert!(s.should_preempt(ms(2))); // idle is preempted immediately
     }
 
     #[test]
     fn slice_expiry() {
-        let mut s = Scheduler::new((), 10, 0);
+        let mut s = new_scheduler();
         spawn(&mut s, "a");
         spawn(&mut s, "b");
-        s.switch_from(State::Ready, 0);
-        assert!(!s.should_preempt(9));
-        assert!(s.should_preempt(10));
+        s.switch_from(State::Ready, ms(0));
+        assert!(!s.should_preempt(ms(9)));
+        assert!(s.should_preempt(ms(10)));
     }
 
     #[test]
     fn kill_wakes_blocked_and_protects_idle() {
-        let mut s = Scheduler::new((), 10, 0);
+        let mut s = new_scheduler();
         let a = spawn(&mut s, "a");
-        s.switch_from(State::Ready, 0);
-        s.switch_from(State::Blocked, 1);
+        s.switch_from(State::Ready, ms(0));
+        s.switch_from(State::Blocked, ms(1));
         assert_eq!(s.kill(a), Ok(false));
         assert!(s.get(a).unwrap().killed);
         assert_eq!(s.kill(IDLE), Err(KillError::Protected));
@@ -260,13 +273,26 @@ mod tests {
 
     #[test]
     fn wait_reports_code_once() {
-        let mut s = Scheduler::new((), 10, 0);
+        let mut s = new_scheduler();
         let a = spawn(&mut s, "a");
         assert_eq!(s.poll_wait(IDLE, a), None);
-        s.switch_from(State::Ready, 0);
+        s.switch_from(State::Ready, ms(0));
         s.record_exit(a, 7);
-        s.switch_from(State::Dead, 1);
+        s.switch_from(State::Dead, ms(1));
         assert_eq!(s.poll_wait(IDLE, a), Some(Some(7)));
         assert_eq!(s.poll_wait(IDLE, a), Some(None));
+    }
+
+    #[test]
+    fn orphan_exit_leaves_no_record() {
+        let mut s = new_scheduler();
+        let parent = spawn(&mut s, "parent");
+        s.switch_from(State::Ready, ms(0));
+        let child = spawn(&mut s, "child");
+        s.record_exit(parent, 0);
+        s.switch_from(State::Dead, ms(1)); // to the child
+        s.reap();
+        s.record_exit(child, 0);
+        assert!(!s.exits.contains_key(&child));
     }
 }

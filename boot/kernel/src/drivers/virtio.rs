@@ -181,6 +181,10 @@ impl BlockDevice for VirtioDisk {
         }
         Ok(())
     }
+
+    fn flush(&self) -> Result<()> {
+        self.dev.lock().0.flush().map_err(io_error)
+    }
 }
 
 fn init(root: &mut PciRoot<PortCam>, function: DeviceFunction) -> Option<VirtioDisk> {

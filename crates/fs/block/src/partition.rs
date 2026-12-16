@@ -37,6 +37,10 @@ impl BlockDevice for Partition {
     fn read_only(&self) -> bool {
         self.disk.read_only()
     }
+
+    fn flush(&self) -> Result<()> {
+        self.disk.flush()
+    }
 }
 
 pub fn read_mbr(disk: &Arc<dyn BlockDevice>) -> Result<Vec<(u32, Partition)>> {

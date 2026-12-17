@@ -1,4 +1,4 @@
-use abi::{Stat, sysnum};
+use abi::{CURRENT_OFFSET, Stat, sysnum};
 
 use crate::error::{Result, check};
 
@@ -78,11 +78,21 @@ pub fn exit(code: i32) -> ! {
 }
 
 pub fn write(fd: u64, buf: &[u8]) -> Result<usize> {
-    check(unsafe { syscall3(sysnum::WRITE, fd, buf.as_ptr() as u64, buf.len() as u64) })
+    write_at(fd, buf, CURRENT_OFFSET)
+}
+
+pub fn write_at(fd: u64, buf: &[u8], offset: u64) -> Result<usize> {
+    let (ptr, len) = (buf.as_ptr() as u64, buf.len() as u64);
+    check(unsafe { syscall4(sysnum::WRITE, fd, ptr, len, offset) })
 }
 
 pub fn read(fd: u64, buf: &mut [u8]) -> Result<usize> {
-    check(unsafe { syscall3(sysnum::READ, fd, buf.as_mut_ptr() as u64, buf.len() as u64) })
+    read_at(fd, buf, CURRENT_OFFSET)
+}
+
+pub fn read_at(fd: u64, buf: &mut [u8], offset: u64) -> Result<usize> {
+    let (ptr, len) = (buf.as_mut_ptr() as u64, buf.len() as u64);
+    check(unsafe { syscall4(sysnum::READ, fd, ptr, len, offset) })
 }
 
 pub fn open(path: &str, flags: u64) -> Result<u64> {
@@ -176,10 +186,6 @@ pub fn chmod(path: &str, mode: u32) -> Result<()> {
         )
     })?;
     Ok(())
-}
-
-pub fn seek(fd: u64, offset: i64, whence: u64) -> Result<u64> {
-    check(unsafe { syscall3(sysnum::SEEK, fd, offset as u64, whence) })
 }
 
 pub fn pipe() -> Result<(u64, u64)> {

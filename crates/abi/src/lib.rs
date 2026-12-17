@@ -3,9 +3,9 @@
 pub mod sysnum {
     /// EXIT(code)
     pub const EXIT: u64 = 0;
-    /// WRITE(fd, buf, buf_len)
+    /// WRITE(fd, buf, buf_len, offset)
     pub const WRITE: u64 = 1;
-    /// READ(fd, buf, buf_len)
+    /// READ(fd, buf, buf_len, offset)
     pub const READ: u64 = 2;
     /// OPEN(path_ptr, path_len, flags)
     pub const OPEN: u64 = 3;
@@ -16,37 +16,22 @@ pub mod sysnum {
     /// SPAWN(path_ptr, path_len, args_ptr, args_len, fdmap_ptr, fdmap_len) -> pid
     /// fdmap is an array of (child_fd, parent_fd) pairs. fdmap_len = 0 inherits all fds.
     pub const SPAWN: u64 = 6;
-    /// WAIT(pid, status_ptr, flags) -> pid
-    /// pid = -1 waits for any child, status_ptr is optional, flags is reserved (0).
-    pub const WAIT: u64 = 7;
     /// CREATE(path_ptr, path_len, args_ptr, args_len) -> (-EEXIST | 0)
     pub const CREATE: u64 = 8;
     /// REMOVE(path_ptr, path_len)
     pub const REMOVE: u64 = 9;
-    /// SEEK(fd, offset, whence) -> new_offset
-    pub const SEEK: u64 = 10;
-    /// DUP(fd) -> new_fd
-    pub const DUP: u64 = 11;
-    /// DUP2(old_fd, new_fd)
-    pub const DUP2: u64 = 12;
     /// PIPE(fds_ptr)
     pub const PIPE: u64 = 13;
-    /// CHDIR(path_ptr, path_len)
-    pub const CHDIR: u64 = 14;
     /// STAT(path_ptr, path_len, stat_ptr)
     pub const STAT: u64 = 15;
     /// FSTAT(fd, stat_ptr)
     pub const FSTAT: u64 = 16;
     /// RENAME(old_path_ptr, old_path_len, new_path_ptr, new_path_len)
     pub const RENAME: u64 = 17;
-    /// GETPID() -> pid
-    pub const GETPID: u64 = 18;
     /// YIELD()
     pub const YIELD: u64 = 19;
     /// SLEEP(ms)
     pub const SLEEP: u64 = 20;
-    /// KILL(pid, reason)
-    pub const KILL: u64 = 21;
     /// DEFFSP(name_ptr, name_len, chan_fd) -> (-EEXIST | 0)
     pub const DEFFSP: u64 = 22;
     /// FSYNC(fd)
@@ -62,6 +47,10 @@ pub mod sysnum {
     /// CHMOD(path_ptr, path_len, mode)
     pub const CHMOD: u64 = 28;
 }
+
+/// READ and WRITE at this offset use the file position.
+/// Any other offset moves the position there first.
+pub const CURRENT_OFFSET: u64 = u64::MAX;
 
 pub mod errno {
     pub const EPERM: i64 = 1;
@@ -99,10 +88,6 @@ pub mod open_flags {
     pub const EXCL: u64 = 32;
 }
 
-pub mod wait_flags {
-    pub const NOHANG: u64 = 1;
-}
-
 pub mod rfork_flags {
     /// Create a new process
     pub const RFPROC: u64 = 1;
@@ -112,12 +97,6 @@ pub mod rfork_flags {
     pub const RFNS: u64 = 4;
     /// Do not wait for the child
     pub const RFNOWAIT: u64 = 8;
-}
-
-pub mod whence {
-    pub const SET: u64 = 0;
-    pub const CUR: u64 = 1;
-    pub const END: u64 = 2;
 }
 
 #[repr(C)]

@@ -1,4 +1,4 @@
-use abi::{DirEntry as RawEntry, NAME_MAX, Stat, kind, open_flags as of, whence};
+use abi::{DirEntry as RawEntry, NAME_MAX, Stat, kind, open_flags as of};
 use alloc::{string::String, vec::Vec};
 
 use crate::{
@@ -78,12 +78,6 @@ impl OpenOptions {
     }
 }
 
-pub enum SeekFrom {
-    Start(u64),
-    Current(i64),
-    End(i64),
-}
-
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct File {
     pub fd: u64,
@@ -127,12 +121,14 @@ impl File {
         Ok(n)
     }
 
-    pub fn seek(&self, pos: SeekFrom) -> Result<u64> {
-        match pos {
-            SeekFrom::Start(offset) => raw::seek(self.fd, offset as i64, whence::SET),
-            SeekFrom::Current(offset) => raw::seek(self.fd, offset, whence::CUR),
-            SeekFrom::End(offset) => raw::seek(self.fd, offset, whence::END),
-        }
+    /// Reads from `offset`, leaving the file position after the bytes read.
+    pub fn read_at(&self, buf: &mut [u8], offset: u64) -> Result<usize> {
+        raw::read_at(self.fd, buf, offset)
+    }
+
+    /// Writes at `offset`, leaving the file position after the bytes written.
+    pub fn write_at(&self, buf: &[u8], offset: u64) -> Result<usize> {
+        raw::write_at(self.fd, buf, offset)
     }
 
     pub fn metadata(&self) -> Result<Metadata> {

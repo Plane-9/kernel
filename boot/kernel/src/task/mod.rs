@@ -375,9 +375,6 @@ pub fn namespace_of(id: u64) -> Option<Arc<Namespace>> {
 pub fn cwd_of(id: u64) -> Option<Path> {
     Some(resources_of(id)?.cwd.lock().clone())
 }
-pub fn set_cwd(path: Path) {
-    *resources().cwd.lock() = path;
-}
 pub fn set_cwd_of(id: u64, path: Path) -> Option<()> {
     *resources_of(id)?.cwd.lock() = path;
     Some(())

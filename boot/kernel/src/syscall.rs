@@ -1,11 +1,11 @@
 use core::time::Duration;
 
 use abi::{
-    DirEntry, NAME_MAX, Stat,
+    CURRENT_OFFSET, DirEntry, NAME_MAX, Stat,
     errno::*,
     kind, open_flags as of,
     rfork_flags::{RFFD, RFNS, RFPROC},
-    sysnum, whence,
+    sysnum,
 };
 use alloc::{string::ToString, sync::Arc, vec::Vec};
 use fsp::{AttachSpec, FileSystemError, Metadata, NodeData, NodeKind};
@@ -15,7 +15,7 @@ use x86_64::instructions::interrupts;
 
 use crate::{
     arch::syscall::TrapFrame,
-    fs::{self, DIR_PERMS, FILE_PERMS, File, PathExt, SYMLINK_PERMS},
+    fs::{self, DIR_PERMS, FILE_PERMS, File, SYMLINK_PERMS},
     task::{self, Fd},
 };
 
@@ -25,8 +25,8 @@ pub extern "C" fn dispatch(regs: &mut TrapFrame) {
     interrupts::enable();
     let res: SysResult = match regs.rax {
         sysnum::EXIT => sys_exit(regs[0]),
-        sysnum::WRITE => sys_write(regs[0], regs[1], regs[2]),
-        sysnum::READ => sys_read(regs[0], regs[1], regs[2]),
+        sysnum::WRITE => sys_write(regs[0], regs[1], regs[2], regs[3]),
+        sysnum::READ => sys_read(regs[0], regs[1], regs[2], regs[3]),
         sysnum::OPEN => sys_open(regs[0], regs[1], regs[2]),
         sysnum::CLOSE => sys_close(regs[0]),
         sysnum::BRK => sys_brk(regs[0]),
@@ -39,21 +39,14 @@ pub extern "C" fn dispatch(regs: &mut TrapFrame) {
             sys_exec(path_ptr, path_len, args_ptr, args_len, regs)
         }
         sysnum::RFORK => sys_rfork(regs.rdi, regs),
-        sysnum::WAIT => sys_wait(regs[0], regs[1], regs[2]),
         sysnum::CREATE => sys_create(regs[0], regs[1], regs[2], regs[3]),
         sysnum::REMOVE => sys_remove(regs[0], regs[1]),
-        sysnum::SEEK => sys_seek(regs[0], regs[1], regs[2]),
-        sysnum::DUP => sys_dup(regs[0]),
-        sysnum::DUP2 => sys_dup2(regs[0], regs[1]),
         sysnum::PIPE => sys_pipe(regs[0]),
-        sysnum::CHDIR => sys_chdir(regs[0], regs[1]),
         sysnum::STAT => sys_stat(regs[0], regs[1], regs[2]),
         sysnum::FSTAT => sys_fstat(regs[0], regs[1]),
         sysnum::RENAME => sys_rename(regs[0], regs[1], regs[2], regs[3]),
-        sysnum::GETPID => sys_getpid(),
         sysnum::YIELD => sys_yield(),
         sysnum::SLEEP => sys_sleep(regs[0]),
-        sysnum::KILL => sys_kill(regs[0], regs[1]),
         sysnum::DEFFSP => sys_deffsp(regs[0], regs[1], regs[2]),
         sysnum::FSYNC => sys_fsync(regs[0]),
         sysnum::CHMOD => sys_chmod(regs[0], regs[1], regs[2]),
@@ -69,15 +62,17 @@ fn sys_exit(code: u64) -> SysResult {
     task::exit_with(code as i32);
 }
 
-fn sys_write(fd: u64, ptr: u64, len: u64) -> SysResult {
+fn sys_write(fd: u64, ptr: u64, len: u64, offset: u64) -> SysResult {
     let buf = user_slice(ptr, len)?;
     let file = task::fds().lock().get(fd as _).ok_or(EBADF)?; // guard dropped here
-    file.write(buf).map(|n| n as u64).map_err(|_| EIO)
+    move_to(&file, offset)?;
+    file.write(buf).map(|n| n as u64).map_err(errno)
 }
 
-fn sys_read(fd: u64, ptr: u64, len: u64) -> SysResult {
+fn sys_read(fd: u64, ptr: u64, len: u64, offset: u64) -> SysResult {
     check(ptr, len, true)?;
     let file = task::fds().lock().get(fd as _).ok_or(EBADF)?;
+    move_to(&file, offset)?;
 
     if let Some(node) = file.node()
         && matches!(fs::stat_for(node).map(|m| m.kind), Ok(NodeData::Directory))
@@ -90,9 +85,36 @@ fn sys_read(fd: u64, ptr: u64, len: u64) -> SysResult {
     let mut buf = Vec::new();
     buf.try_reserve_exact(len).map_err(|_| ENOMEM)?;
     buf.resize(len, 0);
-    let n = file.read(&mut buf).map_err(|_| EIO)?;
+    let n = file.read(&mut buf).map_err(errno)?;
     write_user_bytes(ptr, &buf[..n])?;
     Ok(n as u64)
+}
+
+/// An explicit `offset` moves the file position there before the transfer.
+fn move_to(file: &File, offset: u64) -> Result<(), i64> {
+    if offset == CURRENT_OFFSET {
+        return Ok(());
+    }
+    file.node().ok_or(ESPIPE)?;
+    file.seek(fs::SeekFrom::Start(offset)).map_err(errno)?;
+    Ok(())
+}
+
+fn errno(err: FileSystemError) -> i64 {
+    use FileSystemError::*;
+    match err {
+        NotFound | Stale => ENOENT,
+        AlreadyExists => EEXIST,
+        PermissionDenied | Unsupported => EPERM,
+        NotADirectory => ENOTDIR,
+        IsADirectory => EISDIR,
+        NotEmpty => ENOTEMPTY,
+        WouldBlock => EAGAIN,
+        InvalidPath | InvalidArgument | InvalidData => EINVAL,
+        BrokenPipe => EPIPE,
+        CrossFsp => EXDEV,
+        _ => EIO,
+    }
 }
 
 fn read_directory(file: &File, path: &Path, ptr: u64, len: u64) -> SysResult {
@@ -292,17 +314,6 @@ fn exec_errno(e: crate::exec::ExecError) -> i64 {
     }
 }
 
-fn sys_wait(pid: u64, status_ptr: u64, _flags: u64) -> SysResult {
-    if status_ptr != 0 {
-        check(status_ptr, size_of::<i32>() as u64, true)?;
-    }
-    let status = task::wait(pid).ok_or(ECHILD)?;
-    if status_ptr != 0 {
-        write_user_bytes(status_ptr, &status.to_le_bytes())?;
-    }
-    Ok(pid)
-}
-
 fn sys_create(path_ptr: u64, path_len: u64, args_ptr: u64, args_len: u64) -> SysResult {
     let path_bytes = copy_user_bytes(path_ptr, path_len)?;
     let path_str = core::str::from_utf8(&path_bytes).map_err(|_| EINVAL)?;
@@ -372,41 +383,7 @@ fn sys_chmod(path_ptr: u64, path_len: u64, mode: u64) -> SysResult {
     let s = core::str::from_utf8(&bytes).map_err(|_| EINVAL)?;
     let path = fs::absolute(s).map_err(|_| ENOENT)?;
 
-    fs::set_perms(&path, mode as u16).map_err(|e| match e {
-        FileSystemError::NotFound => ENOENT,
-        FileSystemError::Unsupported | FileSystemError::PermissionDenied => EPERM,
-        _ => EIO,
-    })?;
-    Ok(0)
-}
-
-fn sys_seek(fd: u64, offset: u64, whence: u64) -> SysResult {
-    let Some(file) = task::fds().lock().get(fd as Fd) else {
-        return Err(EBADF);
-    };
-
-    file.seek(match whence {
-        whence::SET => fs::SeekFrom::Start(offset),
-        whence::CUR => fs::SeekFrom::Current(offset as i64),
-        whence::END => fs::SeekFrom::End(offset as i64),
-        _ => return Err(EINVAL),
-    })
-    .map_err(|_| EINVAL)
-}
-
-fn sys_dup(fd: u64) -> SysResult {
-    task::fds()
-        .lock()
-        .dup(fd as Fd)
-        .ok_or(EBADF)
-        .map(|fd| fd as u64)
-}
-
-fn sys_dup2(old_fd: u64, new_fd: u64) -> SysResult {
-    task::fds()
-        .lock()
-        .dup_to(old_fd as Fd, new_fd as Fd)
-        .ok_or(EBADF)?;
+    fs::set_perms(&path, mode as u16).map_err(errno)?;
     Ok(0)
 }
 
@@ -428,20 +405,6 @@ fn sys_pipe(fds_ptr: u64) -> SysResult {
     out[0..4].copy_from_slice(&(r as u32).to_le_bytes());
     out[4..8].copy_from_slice(&(w as u32).to_le_bytes());
     write_user_bytes(fds_ptr, &out)?;
-    Ok(0)
-}
-
-fn sys_chdir(path_ptr: u64, path_len: u64) -> SysResult {
-    let bytes = copy_user_bytes(path_ptr, path_len)?;
-    let s = core::str::from_utf8(&bytes).map_err(|_| EINVAL)?;
-    let path = fs::absolute(s).map_err(|_| ENOENT)?;
-    if !path.exists() {
-        return Err(ENOENT);
-    }
-    if fs::stat(&path).map(|m| m.kind) != Ok(NodeData::Directory) {
-        return Err(ENOTDIR);
-    }
-    task::set_cwd(path);
     Ok(0)
 }
 
@@ -522,10 +485,6 @@ fn sys_rename(
     }
 }
 
-fn sys_getpid() -> SysResult {
-    Ok(task::current())
-}
-
 fn sys_yield() -> SysResult {
     task::yield_now();
     Ok(0)
@@ -533,11 +492,6 @@ fn sys_yield() -> SysResult {
 
 fn sys_sleep(ms: u64) -> SysResult {
     task::sleep(Duration::from_millis(ms));
-    Ok(0)
-}
-
-fn sys_kill(pid: u64, _reason: u64) -> SysResult {
-    task::kill(pid).map_err(|_| EINVAL)?;
     Ok(0)
 }
 

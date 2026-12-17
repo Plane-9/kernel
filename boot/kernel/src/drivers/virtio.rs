@@ -1,7 +1,6 @@
 use alloc::{string::String, sync::Arc, vec, vec::Vec};
 use block::BlockDevice;
 use core::ptr::NonNull;
-use ext4::{Ext4, ROOT_INODE};
 use fsp::{FileSystemError, Result};
 use spin::Mutex;
 use virtio_drivers::{

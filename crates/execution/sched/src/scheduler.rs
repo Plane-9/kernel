@@ -202,6 +202,24 @@ impl<D> Scheduler<D> {
         }
     }
 
+    /// Children of `parent` it can still wait for: running, or exited and not yet waited for.
+    pub fn children(&self, parent: Id) -> Vec<Id> {
+        let running = self
+            .tasks
+            .iter()
+            .filter(|(_, t)| t.parent == Some(parent) && t.state != State::Dead)
+            .map(|(&id, _)| id);
+        let exited = self
+            .exits
+            .iter()
+            .filter(|(_, (p, _))| *p == parent)
+            .map(|(&id, _)| id);
+        let mut ids: Vec<Id> = running.chain(exited).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
     pub fn poll_wait(&mut self, me: Id, id: Id) -> Option<Option<i32>> {
         if self.exits.get(&id).is_some_and(|&(parent, _)| parent == me) {
             return Some(self.exits.remove(&id).map(|(_, code)| code));
@@ -281,6 +299,22 @@ mod tests {
         s.switch_from(State::Dead, ms(1));
         assert_eq!(s.poll_wait(IDLE, a), Some(Some(7)));
         assert_eq!(s.poll_wait(IDLE, a), Some(None));
+    }
+
+    #[test]
+    fn children_lists_until_waited() {
+        let mut s = new_scheduler();
+        let a = spawn(&mut s, "a");
+        let b = spawn(&mut s, "b");
+        assert_eq!(s.children(IDLE), [a, b]);
+        s.switch_from(State::Ready, ms(0));
+        s.record_exit(a, 0);
+        s.switch_from(State::Dead, ms(1));
+        s.reap();
+        assert_eq!(s.children(IDLE), [a, b]);
+        s.poll_wait(IDLE, a);
+        assert_eq!(s.children(IDLE), [b]);
+        assert!(s.children(a).is_empty());
     }
 
     #[test]

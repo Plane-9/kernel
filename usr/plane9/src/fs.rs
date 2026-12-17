@@ -3,7 +3,7 @@ use alloc::{string::String, vec::Vec};
 
 use crate::{
     error::{Error, Result},
-    path::Path,
+    path::{self, Path},
     raw,
 };
 
@@ -72,6 +72,7 @@ impl OpenOptions {
     }
 
     pub fn open<P: AsRef<Path>>(self, path: P) -> Result<File> {
+        let path = path::absolute(path)?;
         let fd = raw::open(path.as_ref().as_str(), self.bits())?;
         Ok(File::new(fd))
     }

@@ -2,6 +2,7 @@
 extern crate alloc;
 
 mod bytes;
+mod csum;
 mod dir;
 mod error;
 mod extent;
@@ -9,6 +10,7 @@ mod features;
 mod fs;
 mod group_desc;
 mod inode;
+mod journal;
 mod provider;
 mod superblock;
 

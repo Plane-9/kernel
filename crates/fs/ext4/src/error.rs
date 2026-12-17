@@ -9,6 +9,7 @@ pub enum Ext4Error {
     NotADirectory,
     NotFound,
     TooManySymlinks,
+    NoSpace,
     Io(FileSystemError),
 }
 impl From<FileSystemError> for Ext4Error {
@@ -29,6 +30,7 @@ impl From<Ext4Error> for FileSystemError {
             Ext4Error::NotFound => FileSystemError::NotFound,
             Ext4Error::NotADirectory => FileSystemError::NotADirectory,
             Ext4Error::TooManySymlinks => FileSystemError::TooManyRedirects,
+            Ext4Error::NoSpace => FileSystemError::NoSpace,
             Ext4Error::Io(e) => e,
         }
     }

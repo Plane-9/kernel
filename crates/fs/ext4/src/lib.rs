@@ -17,6 +17,9 @@ mod provider;
 mod superblock;
 mod transaction;
 
+#[cfg(test)]
+mod tests;
+
 pub use dir::DirEntry;
 pub use error::{Ext4Error, Result};
 pub use fs::Ext4;

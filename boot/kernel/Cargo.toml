@@ -12,7 +12,7 @@ uart_16550 = "0.8.0"
 lazy_static = { version = "1.5.1", features = ["spin_no_std"] }
 virtio-drivers = { version = "0.13", default-features = false, features = ["alloc"] }
 pic8259 = "0.11.0"
-pc-keyboard = "0.7.0"
+pc-keyboard = "0.8.0"
 memory = { path = "../../crates/memory" }
 console = { path = "../../crates/console" }
 vfs = { path = "../../crates/fs/vfs" }

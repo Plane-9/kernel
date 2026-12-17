@@ -1,11 +1,13 @@
+mod abnt2;
+
 use alloc::collections::VecDeque;
 
 use lazy_static::lazy_static;
-use pc_keyboard::{DecodedKey, HandleControl, KeyCode, ScancodeSet1, layouts};
+use pc_keyboard::{DecodedKey, HandleControl, KeyCode, ScancodeSet1};
 use spin::Mutex;
 use x86_64::instructions::interrupts::without_interrupts;
 
-use crate::task::WaitQueue;
+use crate::{input::keyboard::abnt2::Abnt2, task::WaitQueue};
 
 pub const KEYBOARD_BUFF_SIZE: usize = 16;
 
@@ -76,10 +78,10 @@ impl Key {
     }
 }
 
-static KEYBOARD_CONFIG: Mutex<pc_keyboard::Keyboard<layouts::Us104Key, ScancodeSet1>> =
+static KEYBOARD_CONFIG: Mutex<pc_keyboard::Keyboard<Abnt2, ScancodeSet1>> =
     Mutex::new(pc_keyboard::Keyboard::new(
         ScancodeSet1::new(),
-        layouts::Us104Key,
+        Abnt2,
         HandleControl::MapLettersToUnicode,
     ));
 
@@ -216,6 +218,17 @@ impl Keyboard {
 
     fn process_scan_code(&self, scancode: u8) -> Result<Option<Key>, pc_keyboard::Error> {
         let mut keyboard = KEYBOARD_CONFIG.lock();
+
+        // ABNT2 only
+        match scancode {
+            0x73 => {
+                let shifted = keyboard.get_modifiers().is_shifted();
+                return Ok(Some(Key::Char(if shifted { '?' } else { '/' })));
+            }
+            0x7E => return Ok(Some(Key::Char('.'))),
+            0xF3 | 0xFE => return Ok(None), // their releases
+            _ => {}
+        }
 
         let Some(key_event) = keyboard.add_byte(scancode)? else {
             return Ok(None);

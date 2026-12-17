@@ -170,6 +170,19 @@ pub fn remove(path: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn chmod(path: &str, mode: u32) -> Result<()> {
+    let bytes = path.as_bytes();
+    check::<u64>(unsafe {
+        syscall3(
+            sysnum::CHMOD,
+            bytes.as_ptr() as u64,
+            bytes.len() as u64,
+            mode as u64,
+        )
+    })?;
+    Ok(())
+}
+
 pub fn seek(fd: u64, offset: i64, whence: u64) -> Result<u64> {
     check(unsafe { syscall3(sysnum::SEEK, fd, offset as u64, whence) })
 }

@@ -330,31 +330,33 @@ pub struct PermissionsBits {
 }
 
 impl Permissions {
-    pub fn owner(&self) -> PermissionsBits {
-        let bits = self.0 >> 6;
+    pub fn from_mode(mode: u32) -> Self {
+        Self(mode & 0o777)
+    }
+
+    pub fn mode(&self) -> u32 {
+        self.0
+    }
+
+    fn bits(&self, shift: u32) -> PermissionsBits {
+        let bits = self.0 >> shift;
         PermissionsBits {
-            read: bits & 0o400 != 0,
-            write: bits & 0o200 != 0,
-            execute: bits & 0o100 != 0,
+            read: bits & 0o4 != 0,
+            write: bits & 0o2 != 0,
+            execute: bits & 0o1 != 0,
         }
+    }
+
+    pub fn owner(&self) -> PermissionsBits {
+        self.bits(6)
     }
 
     pub fn group(&self) -> PermissionsBits {
-        let bits = self.0 >> 3;
-        PermissionsBits {
-            read: bits & 0o040 != 0,
-            write: bits & 0o020 != 0,
-            execute: bits & 0o010 != 0,
-        }
+        self.bits(3)
     }
 
     pub fn other(&self) -> PermissionsBits {
-        let bits = self.0;
-        PermissionsBits {
-            read: bits & 0o004 != 0,
-            write: bits & 0o002 != 0,
-            execute: bits & 0o001 != 0,
-        }
+        self.bits(0)
     }
 }
 
@@ -379,8 +381,18 @@ impl Metadata {
     }
 
     pub fn permissions(&self) -> Permissions {
-        Permissions(self.0.mode)
+        Permissions::from_mode(self.0.mode)
     }
+
+    /// Last modification, in Unix seconds; 0 when the provider doesn't track it.
+    pub fn modified(&self) -> u64 {
+        self.0.mtime
+    }
+}
+
+pub fn set_permissions<P: AsRef<Path>>(path: P, perms: Permissions) -> Result<()> {
+    let path = path::absolute(path)?;
+    raw::chmod(path.as_str(), perms.mode())
 }
 
 pub fn metadata<P: AsRef<Path>>(path: P) -> Result<Metadata> {

@@ -5,7 +5,7 @@ use crate::{
         gdt,
         syscall::{self, TrapFrame},
     },
-    fs::File,
+    fs::{self, File},
     task::switch::switch,
 };
 use alloc::{boxed::Box, collections::VecDeque, sync::Arc, vec::Vec};
@@ -262,6 +262,7 @@ pub fn exit() -> ! {
 
 pub fn exit_with(code: i32) -> ! {
     close_files();
+    release_namespace();
     // Let wait observe exit only after the user address space has been released.
     drop(detach_current_space());
     with(|s| {
@@ -280,6 +281,17 @@ fn close_files() {
         core::mem::replace(&mut s.get_mut(id).unwrap().data.res.fds, empty)
     });
     drop(old);
+}
+
+/// Drops this task's hold on its namespace, so mounts only it used get detached.
+fn release_namespace() {
+    let empty = Arc::new(Mutex::new(Arc::new(Namespace::new())));
+    let old = with(|s| {
+        let id = s.current();
+        core::mem::replace(&mut s.get_mut(id).unwrap().data.res.ns, empty)
+    });
+    drop(old);
+    fs::release_unused();
 }
 
 /// `None`: still running. `Some(None)`: not our child, or already waited for.

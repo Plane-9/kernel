@@ -65,6 +65,17 @@ pub fn with_ns<R>(f: impl FnOnce(&mut Vfs, &Namespace) -> R) -> R {
     with_vfs(|vfs| f(vfs, ns.as_deref().unwrap_or(&empty)))
 }
 
+/// Detaches the provider instances no namespace uses anymore.
+/// Detaching can wait for a device, so it runs after the VFS lock is released.
+pub fn release_unused() {
+    let unused = with_vfs(|vfs| vfs.release_unused());
+    for provider in unused {
+        if let Err(e) = provider.detach() {
+            kerror!("detaching a provider failed: {:?}", e);
+        }
+    }
+}
+
 /// The provider that owns `node`, to call after the VFS lock is released.
 pub fn provider_of(node: Node) -> Result<Arc<dyn FileSystemProvider>> {
     with_vfs(|vfs| vfs.provider(node.instance))

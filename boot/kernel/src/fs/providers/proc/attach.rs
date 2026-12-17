@@ -107,6 +107,7 @@ pub fn detach(pid: u64, args: &[&str]) -> Result<()> {
     });
 
     if removed {
+        fs::release_unused();
         Ok(())
     } else {
         Err(FileSystemError::NotFound)

@@ -15,12 +15,12 @@ use alloc::{
     borrow::ToOwned,
     collections::{BTreeMap, BTreeSet},
     string::{String, ToString},
-    sync::Arc,
+    sync::{Arc, Weak},
     vec,
     vec::Vec,
 };
 
-use crate::ns::{Namespace, NsSource};
+use crate::ns::{Namespace, NsSource, ProviderAttach};
 use crate::path::Path;
 use fsp::{
     AttachSpec, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData, NodeId,
@@ -163,6 +163,7 @@ impl VfsBuilder {
             registry: self.registry,
             instances: BTreeMap::new(),
             by_spec: BTreeMap::new(),
+            mounts: BTreeMap::new(),
             next_instance_id: 0,
             // Placeholder, replaced right below once the root instance exists.
             root: Node {
@@ -192,6 +193,8 @@ pub struct Vfs {
     /// Spec → running instance. Two attachments with the same spec share one instance.
     /// Namespace provider mounts are not listed here: each has its own instance.
     by_spec: BTreeMap<AttachSpec, InstanceId>,
+    /// Instances started for namespace provider mounts; released once the mount is gone.
+    mounts: BTreeMap<InstanceId, Weak<ProviderAttach>>,
     next_instance_id: u64,
     root: Node,
 }
@@ -429,6 +432,7 @@ impl Vfs {
                     Some(&instance) => instance,
                     None => {
                         let instance = self.instantiate(&mount.spec)?;
+                        self.mounts.insert(instance, Arc::downgrade(mount));
                         *mount.instance.call_once(|| instance)
                     }
                 };
@@ -465,6 +469,34 @@ impl Vfs {
         self.instances.insert(instance, provider);
 
         Ok(instance)
+    }
+
+    /// Removes the instances of namespace mounts that no namespace holds anymore.
+    /// The caller must call `detach` on each returned provider, outside any lock it holds,
+    /// since detaching may wait for a device.
+    pub fn release_unused(&mut self) -> Vec<Arc<dyn FileSystemProvider>> {
+        let unused: Vec<InstanceId> = self
+            .mounts
+            .iter()
+            .filter(|(_, mount)| mount.strong_count() == 0)
+            .map(|(&id, _)| id)
+            .collect();
+        unused
+            .into_iter()
+            .filter_map(|id| {
+                self.mounts.remove(&id);
+                self.instances.remove(&id)
+            })
+            .collect()
+    }
+
+    /// Like `release_unused`, detaching the providers right away.
+    pub fn detach_unused(&mut self) -> Result<()> {
+        let mut result = Ok(());
+        for provider in self.release_unused() {
+            result = result.and(provider.detach());
+        }
+        result
     }
 
     /// The shared instance for an attachment's `spec`.
@@ -719,5 +751,74 @@ impl Vfs {
             }
         }
         ns.is_voided(&node)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    static DETACHED: AtomicUsize = AtomicUsize::new(0);
+
+    /// A provider with only an empty root directory.
+    struct Empty;
+
+    impl FileSystemProvider for Empty {
+        fn attach(_: &str) -> Result<Self> {
+            Ok(Empty)
+        }
+        fn root(&self) -> Result<NodeId> {
+            Ok(NodeId(0))
+        }
+        fn walk(&self, _: NodeId, _: &str) -> Result<NodeId> {
+            Err(FileSystemError::NotFound)
+        }
+        fn stat(&self, _: NodeId) -> Result<Metadata> {
+            Ok(Metadata {
+                kind: NodeData::Directory,
+                perms: Permissions::all(),
+                modified: None,
+                generation: 0,
+            })
+        }
+        fn read(&self, _: NodeId, _: u64, _: &mut [u8]) -> Result<usize> {
+            Err(FileSystemError::IsADirectory)
+        }
+        fn read_dir(&self, _: NodeId, _: u64, _: &mut Vec<DirEntry>) -> Result<Option<u64>> {
+            Ok(None)
+        }
+        fn detach(&self) -> Result<()> {
+            DETACHED.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn unused_mounts_are_detached() {
+        let mut builder = VfsBuilder::new();
+        builder.register::<Empty>("empty");
+        let spec = |args: &str| AttachSpec {
+            provider: "empty".into(),
+            args: args.into(),
+        };
+        let mut vfs = builder.build(spec("root")).unwrap();
+
+        let mut ns = Namespace::new();
+        let target = vfs.locate_target_in(&ns, "/").unwrap();
+        ns.insert_provider(&target, spec("mnt"), crate::NsOrdering::Before);
+        vfs.resolve_in(&ns, "/").unwrap();
+        let shared = ns.clone();
+
+        // A namespace still holds the mount.
+        let path = Path::new("/").unwrap();
+        assert!(ns.detach(&path, None));
+        assert!(vfs.release_unused().is_empty());
+
+        drop(shared);
+        vfs.detach_unused().unwrap();
+        assert_eq!(DETACHED.load(Ordering::SeqCst), 1);
+        assert!(vfs.release_unused().is_empty());
     }
 }

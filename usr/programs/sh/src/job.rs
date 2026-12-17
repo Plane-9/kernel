@@ -39,7 +39,7 @@ impl Job {
     pub fn wait(&mut self) -> i32 {
         let mut status = 0;
         for pid in self.pids.drain(..) {
-            status = sys::wait(pid, 0).expect("failed to wait for process");
+            status = sys::wait(pid).expect("failed to wait for process");
         }
         status
     }

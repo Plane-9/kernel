@@ -141,11 +141,6 @@ pub fn exec(path: &str, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-pub fn wait(pid: u64, status: Option<&mut i32>, flags: u64) -> Result<u64> {
-    let status_ptr = status.map_or(0, |s| s as *mut i32 as u64);
-    check(unsafe { syscall3(sysnum::WAIT, pid, status_ptr, flags) })
-}
-
 pub fn create(path: &str, args: &[&str]) -> Result<()> {
     let bytes = path.as_bytes();
     let nul_sep = to_null_separated(args, false);
@@ -187,25 +182,10 @@ pub fn seek(fd: u64, offset: i64, whence: u64) -> Result<u64> {
     check(unsafe { syscall3(sysnum::SEEK, fd, offset as u64, whence) })
 }
 
-pub fn dup(fd: u64) -> Result<u64> {
-    check(unsafe { syscall3(sysnum::DUP, fd, 0, 0) })
-}
-
-pub fn dup2(old_fd: u64, new_fd: u64) -> Result<()> {
-    check::<u64>(unsafe { syscall3(sysnum::DUP2, old_fd, new_fd, 0) })?;
-    Ok(())
-}
-
 pub fn pipe() -> Result<(u64, u64)> {
     let mut fds = [0u32; 2];
     check::<u64>(unsafe { syscall3(sysnum::PIPE, fds.as_mut_ptr() as u64, 0, 0) })?;
     Ok((fds[0] as u64, fds[1] as u64))
-}
-
-pub fn chdir(path: &str) -> Result<()> {
-    let bytes = path.as_bytes();
-    check::<u64>(unsafe { syscall3(sysnum::CHDIR, bytes.as_ptr() as u64, bytes.len() as u64, 0) })?;
-    Ok(())
 }
 
 pub fn stat(path: &str) -> Result<Stat> {
@@ -249,10 +229,6 @@ pub fn rename(old_path: &str, new_path: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn getpid() -> Result<u64> {
-    check(unsafe { syscall3(sysnum::GETPID, 0, 0, 0) })
-}
-
 pub fn yield_now() -> Result<()> {
     check::<u64>(unsafe { syscall3(sysnum::YIELD, 0, 0, 0) })?;
     Ok(())
@@ -260,11 +236,6 @@ pub fn yield_now() -> Result<()> {
 
 pub fn sleep(ms: u64) -> Result<()> {
     check::<u64>(unsafe { syscall3(sysnum::SLEEP, ms, 0, 0) })?;
-    Ok(())
-}
-
-pub fn kill(pid: u64, reason: u64) -> Result<()> {
-    check::<u64>(unsafe { syscall3(sysnum::KILL, pid, reason, 0) })?;
     Ok(())
 }
 

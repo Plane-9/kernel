@@ -10,7 +10,7 @@ entry!(main);
 fn main() {
     loop {
         let pid = spawn_sh();
-        sys::wait(pid, 0).expect("wait failed");
+        sys::wait(pid).expect("wait failed");
     }
 }
 

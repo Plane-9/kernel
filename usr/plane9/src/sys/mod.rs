@@ -1,8 +1,9 @@
 use abi::rfork_flags::{RFFD, RFPROC};
+use alloc::format;
 
 use crate::{
     error::{Error, Result},
-    fs::File,
+    fs::{self, File, OpenOptions},
     raw,
 };
 
@@ -30,20 +31,37 @@ pub fn exec(path: &str, args: &[&str]) -> Result<()> {
     raw::exec(path, args)
 }
 
+/// Blocks until the child `pid` exits and returns its exit code.
 #[cfg(feature = "spawn")]
-pub fn wait(pid: u64, flags: u64) -> Result<i32> {
-    let mut status = 0;
-    raw::wait(pid, Some(&mut status), flags)?;
-
-    Ok(status)
+pub fn wait(pid: u64) -> Result<i32> {
+    let file = File::open(format!("/proc/self/wait/{}", pid))?;
+    let mut buf = [0; 16];
+    // The status is consumed by this read, so there is no second one.
+    let n = file.read(&mut buf)?;
+    core::str::from_utf8(&buf[..n])
+        .ok()
+        .and_then(|code| code.trim().parse().ok())
+        .ok_or(Error::EINVAL)
 }
 
-pub fn dup(fd: u64) -> Result<u64> {
-    raw::dup(fd)
-}
-
+/// Makes `new_fd` the same open file as `fd`, closing what `new_fd` held.
 pub fn dup2(fd: u64, new_fd: u64) -> Result<()> {
-    raw::dup2(fd, new_fd)
+    let ctrl = OpenOptions::new().write(true).open("/proc/self/ctrl")?;
+    ctrl.write(format!("dup {} {}", fd, new_fd).as_bytes())?;
+    if ctrl.fd == new_fd {
+        // The control file was the one replaced at `new_fd`.
+        core::mem::forget(ctrl);
+    }
+    Ok(())
+}
+
+/// Writes `command` to the control file of process `pid`.
+pub fn control(pid: u64, command: &str) -> Result<()> {
+    let ctrl = OpenOptions::new()
+        .write(true)
+        .open(format!("/proc/{}/ctrl", pid))?;
+    ctrl.write(command.as_bytes())?;
+    Ok(())
 }
 
 pub fn pipe() -> Result<(File, File)> {
@@ -59,8 +77,8 @@ pub fn sleep(ms: u64) -> Result<()> {
     raw::sleep(ms)
 }
 
-pub fn kill(pid: u64, sig: u64) -> Result<()> {
-    raw::kill(pid, sig)
+pub fn kill(pid: u64) -> Result<()> {
+    control(pid, "dead")
 }
 
 pub fn deffsp(path: &str, chan_fd: u64) -> Result<()> {
@@ -68,7 +86,12 @@ pub fn deffsp(path: &str, chan_fd: u64) -> Result<()> {
 }
 
 pub fn getpid() -> Result<u64> {
-    raw::getpid()
+    let status = fs::read_to_string("/proc/self/status")?;
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("pid "))
+        .and_then(|pid| pid.parse().ok())
+        .ok_or(Error::EINVAL)
 }
 
 pub fn rfork(flags: u64) -> Result<u64> {

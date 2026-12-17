@@ -130,7 +130,7 @@ impl Shell {
 
         let mut status = 0;
         for pid in pids {
-            status = sys::wait(pid, 0).unwrap_or(1);
+            status = sys::wait(pid).unwrap_or(1);
         }
         if failed { 1 } else { status }
     }

@@ -1,6 +1,10 @@
 use core::sync::atomic::{AtomicPtr, Ordering};
 
-use crate::{error::Result, fs, path::PathBuf, raw};
+use crate::{
+    error::Result,
+    fs::{self, OpenOptions},
+    path::{self, PathBuf},
+};
 
 static STACK: AtomicPtr<u64> = AtomicPtr::new(core::ptr::null_mut());
 
@@ -51,5 +55,8 @@ pub fn current_dir() -> PathBuf {
 }
 
 pub fn set_current_dir<P: AsRef<str>>(path: P) -> Result<()> {
-    raw::chdir(path.as_ref())
+    let path = path::absolute(path.as_ref())?;
+    let cwd = OpenOptions::new().write(true).open("/proc/self/cwd")?;
+    cwd.write(path.as_str().as_bytes())?;
+    Ok(())
 }

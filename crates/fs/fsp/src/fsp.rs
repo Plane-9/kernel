@@ -282,4 +282,9 @@ pub trait FileSystemProvider: Send + Sync {
     ) -> Result<()> {
         Err(FileSystemError::Unsupported)
     }
+    /// Called once when the VFS stops using this instance, before dropping it:
+    /// flush pending state and release the backing resources.
+    fn detach(&self) -> Result<()> {
+        Ok(())
+    }
 }

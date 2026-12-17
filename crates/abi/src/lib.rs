@@ -59,6 +59,8 @@ pub mod sysnum {
     pub const RFORK: u64 = 26;
     /// EXEC(path_ptr, path_len, args_ptr, args_len) -> (-ENOEXEC | noreturn)
     pub const EXEC: u64 = 27;
+    /// CHMOD(path_ptr, path_len, mode)
+    pub const CHMOD: u64 = 28;
 }
 
 pub mod errno {

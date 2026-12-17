@@ -56,6 +56,7 @@ pub extern "C" fn dispatch(regs: &mut TrapFrame) {
         sysnum::KILL => sys_kill(regs[0], regs[1]),
         sysnum::DEFFSP => sys_deffsp(regs[0], regs[1], regs[2]),
         sysnum::FSYNC => sys_fsync(regs[0]),
+        sysnum::CHMOD => sys_chmod(regs[0], regs[1], regs[2]),
         _ => Err(ENOSYS),
     };
     regs.rax = match res {
@@ -358,6 +359,22 @@ fn sys_remove(path_ptr: u64, path_len: u64) -> SysResult {
     fs::remove(&path).map_err(|e| match e {
         FileSystemError::NotFound => ENOENT,
         FileSystemError::NotEmpty => ENOTEMPTY,
+        _ => EIO,
+    })?;
+    Ok(0)
+}
+
+fn sys_chmod(path_ptr: u64, path_len: u64, mode: u64) -> SysResult {
+    if mode > 0o777 {
+        return Err(EINVAL);
+    }
+    let bytes = copy_user_bytes(path_ptr, path_len)?;
+    let s = core::str::from_utf8(&bytes).map_err(|_| EINVAL)?;
+    let path = fs::absolute(s).map_err(|_| ENOENT)?;
+
+    fs::set_perms(&path, mode as u16).map_err(|e| match e {
+        FileSystemError::NotFound => ENOENT,
+        FileSystemError::Unsupported | FileSystemError::PermissionDenied => EPERM,
         _ => EIO,
     })?;
     Ok(0)

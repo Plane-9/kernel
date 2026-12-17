@@ -1,10 +1,16 @@
-use alloc::{collections::BTreeMap, string::String, sync::Arc, vec::Vec};
+use alloc::{
+    collections::BTreeMap,
+    format,
+    string::String,
+    sync::{Arc, Weak},
+    vec::Vec,
+};
 use core::marker::PhantomData;
 
 use block::BlockDevice;
 use fsp::{
-    DirEntry as FsDirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData, NodeId,
-    NodeKind, Permissions, Result, StatChanges,
+    AttachSpec, DirEntry as FsDirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData,
+    NodeId, NodeKind, Permissions, Result, StatChanges,
 };
 use spin::Mutex;
 
@@ -17,8 +23,53 @@ pub trait DeviceSource {
     fn now() -> u64;
 }
 
+/// Attachments are stored as symlinks to `//:provider/:args`, the attach syntax.
+const ATTACH_PREFIX: &str = "//:";
+const ARGS_SEPARATOR: &str = "/:";
+
+/// Every mounted filesystem, by device: instances on one device share it.
+static MOUNTS: Mutex<Vec<(usize, Weak<Ext4>)>> = Mutex::new(Vec::new());
+
+fn mount_shared(dev: Arc<dyn BlockDevice>, clock: fn() -> u64) -> Result<Arc<Ext4>> {
+    let key = Arc::as_ptr(&dev) as *const () as usize;
+    let mut mounts = MOUNTS.lock();
+    mounts.retain(|(_, fs)| fs.strong_count() > 0);
+    if let Some(fs) = mounts
+        .iter()
+        .find(|(k, _)| *k == key)
+        .and_then(|(_, fs)| fs.upgrade())
+    {
+        return Ok(fs);
+    }
+    let fs = Arc::new(Ext4::mount(dev, clock)?);
+    mounts.push((key, Arc::downgrade(&fs)));
+    Ok(fs)
+}
+
+fn encode_spec(spec: &AttachSpec) -> Result<String> {
+    if spec.provider.is_empty() || spec.provider.contains('/') {
+        return Err(FileSystemError::InvalidArgument);
+    }
+    Ok(match spec.args.is_empty() {
+        true => format!("{ATTACH_PREFIX}{}", spec.provider),
+        false => format!(
+            "{ATTACH_PREFIX}{}{ARGS_SEPARATOR}{}",
+            spec.provider, spec.args
+        ),
+    })
+}
+
+fn decode_spec(target: &str) -> Option<AttachSpec> {
+    let rest = target.strip_prefix(ATTACH_PREFIX)?;
+    let (provider, args) = rest.split_once(ARGS_SEPARATOR).unwrap_or((rest, ""));
+    Some(AttachSpec {
+        provider: provider.into(),
+        args: args.into(),
+    })
+}
+
 pub struct Ext4Fs<S> {
-    fs: Ext4,
+    fs: Arc<Ext4>,
     /// The directory each node was last reached from, so `set_stat` can rename it.
     parents: Mutex<BTreeMap<u32, u32>>,
     source: PhantomData<fn() -> S>,
@@ -41,7 +92,7 @@ fn node_kind(kind: FileKind) -> Option<NodeKind> {
 impl<S: DeviceSource> Ext4Fs<S> {
     pub fn new(dev: Arc<dyn BlockDevice>) -> Result<Self> {
         Ok(Self {
-            fs: Ext4::mount(dev, S::now)?,
+            fs: mount_shared(dev, S::now)?,
             parents: Mutex::new(BTreeMap::new()),
             source: PhantomData,
         })
@@ -60,6 +111,16 @@ impl<S: DeviceSource> Ext4Fs<S> {
         Ok(inode)
     }
 
+    /// A symlink's data: an attachment when its target uses the attach syntax.
+    fn link_data(&self, inode: &Inode) -> Result<NodeData> {
+        let target = String::from_utf8(self.fs.read_link(inode)?)
+            .map_err(|_| FileSystemError::InvalidData)?;
+        Ok(match decode_spec(&target) {
+            Some(spec) => NodeData::Attachment(spec),
+            None => NodeData::Symlink { target },
+        })
+    }
+
     fn child(&self, dir: &Inode, ino: u32) -> Result<Inode> {
         let inode = self.fs.read_inode(ino)?;
         self.parents.lock().insert(ino, dir.ino);
@@ -76,9 +137,19 @@ impl<S: DeviceSource> Ext4Fs<S> {
     }
 }
 
+impl<S> Ext4Fs<S> {
+    /// Unmounts once no other instance shares the filesystem.
+    fn release(&self) -> Result<()> {
+        if Arc::strong_count(&self.fs) == 1 {
+            self.fs.unmount()?;
+        }
+        Ok(())
+    }
+}
+
 impl<S> Drop for Ext4Fs<S> {
     fn drop(&mut self) {
-        let _ = self.fs.unmount();
+        let _ = self.release();
     }
 }
 
@@ -107,10 +178,7 @@ impl<S: DeviceSource> FileSystemProvider for Ext4Fs<S> {
                 size: Some(inode.size()),
             },
             FileKind::Directory => NodeData::Directory,
-            FileKind::Symlink => NodeData::Symlink {
-                target: String::from_utf8(self.fs.read_link(&inode)?)
-                    .map_err(|_| FileSystemError::InvalidData)?,
-            },
+            FileKind::Symlink => self.link_data(&inode)?,
             FileKind::Other => return Err(FileSystemError::Unsupported),
         };
         Ok(Metadata {
@@ -146,8 +214,12 @@ impl<S: DeviceSource> FileSystemProvider for Ext4Fs<S> {
                 continue;
             };
             let inode = self.child(&dir, entry.inode)?;
-            let Some(kind) = node_kind(inode.kind()) else {
-                continue;
+            let kind = match inode.kind() {
+                FileKind::Symlink => self.link_data(&inode)?.kind(),
+                other => match node_kind(other) {
+                    Some(kind) => kind,
+                    None => continue,
+                },
             };
             out.push(FsDirEntry {
                 name,
@@ -171,11 +243,18 @@ impl<S: DeviceSource> FileSystemProvider for Ext4Fs<S> {
         perms: Permissions,
     ) -> Result<NodeId> {
         let dir = self.open(parent)?;
+        let spec = match &data {
+            NodeData::Attachment(spec) => encode_spec(spec)?,
+            _ => String::new(),
+        };
         let node = match &data {
             NodeData::File { .. } => NewNode::File,
             NodeData::Directory => NewNode::Directory,
+            NodeData::Symlink { target } if target.starts_with(ATTACH_PREFIX) => {
+                return Err(FileSystemError::InvalidArgument);
+            }
             NodeData::Symlink { target } => NewNode::Symlink(target.as_bytes()),
-            NodeData::Attachment(_) => return Err(FileSystemError::Unsupported),
+            NodeData::Attachment(_) => NewNode::Symlink(spec.as_bytes()),
         };
         let ino = self
             .fs
@@ -238,5 +317,9 @@ impl<S: DeviceSource> FileSystemProvider for Ext4Fs<S> {
             self.parents.lock().insert(ino, new_dir.ino);
         }
         Ok(())
+    }
+
+    fn detach(&self) -> Result<()> {
+        self.release()
     }
 }

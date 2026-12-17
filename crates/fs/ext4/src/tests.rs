@@ -10,7 +10,9 @@ use std::{
 };
 
 use block::BlockDevice;
-use fsp::{FileSystemError, FileSystemProvider, NodeData, Permissions, StatChanges};
+use fsp::{
+    AttachSpec, FileSystemError, FileSystemProvider, NodeData, NodeKind, Permissions, StatChanges,
+};
 
 use crate::{Attr, DeviceSource, Ext4, Ext4Error, Ext4Fs, FileKind, NewNode, ROOT_INODE};
 
@@ -556,6 +558,12 @@ fn journal_drops_uncommitted_transactions() {
 }
 
 static PROVIDER_DISK: Mutex<Option<Arc<MemDisk>>> = Mutex::new(None);
+/// Provider tests share `PROVIDER_DISK`, so they take turns.
+static PROVIDER_LOCK: Mutex<()> = Mutex::new(());
+
+fn needs_recovery(disk: &MemDisk) -> bool {
+    disk.data.lock().unwrap()[1024 + 0x60] & 0x4 != 0
+}
 
 struct TestSource;
 
@@ -571,6 +579,7 @@ impl DeviceSource for TestSource {
 
 #[test]
 fn provider_round_trip() {
+    let _turn = PROVIDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let img = image("provider", MODERN, "32M");
     let disk = img.disk();
     *PROVIDER_DISK.lock().unwrap() = Some(disk.clone());
@@ -628,4 +637,66 @@ fn provider_round_trip() {
     drop(p);
     img.save(&disk);
     img.fsck();
+}
+
+#[test]
+fn provider_stores_attachments() {
+    let _turn = PROVIDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let img = image("attach", MODERN, "32M");
+    let disk = img.disk();
+    *PROVIDER_DISK.lock().unwrap() = Some(disk.clone());
+    let p = Ext4Fs::<TestSource>::attach("").unwrap();
+    let root = p.root().unwrap();
+
+    let disk2 = AttachSpec {
+        provider: "ext4".into(),
+        args: "/dev/blk1".into(),
+    };
+    let scratch = AttachSpec {
+        provider: "ramfs".into(),
+        args: String::new(),
+    };
+    for (name, spec) in [("disk2", &disk2), ("scratch", &scratch)] {
+        let node = p
+            .create(
+                root,
+                name,
+                NodeData::Attachment(spec.clone()),
+                Permissions::all(),
+            )
+            .unwrap();
+        assert_eq!(
+            p.stat(node).unwrap().kind,
+            NodeData::Attachment(spec.clone())
+        );
+    }
+    let fake = NodeData::Symlink {
+        target: "//:ramfs".into(),
+    };
+    assert_eq!(
+        p.create(root, "fake", fake, Permissions::all())
+            .unwrap_err(),
+        FileSystemError::InvalidArgument
+    );
+    let mut entries = Vec::new();
+    p.read_dir(root, 0, &mut entries).unwrap();
+    let kind = |name: &str| entries.iter().find(|e| e.name == name).unwrap().kind;
+    assert_eq!(kind("disk2"), NodeKind::Attachment);
+    assert_eq!(kind("fast-link"), NodeKind::Symlink);
+
+    // A second instance on the same disk shares the mount; the last detach unmounts it.
+    let q = Ext4Fs::<TestSource>::attach("").unwrap();
+    assert!(std::ptr::eq(p.fs(), q.fs()));
+    assert!(needs_recovery(&disk));
+    p.detach().unwrap();
+    drop(p);
+    assert!(needs_recovery(&disk));
+    q.detach().unwrap();
+    assert!(!needs_recovery(&disk));
+    drop(q);
+
+    img.save(&disk);
+    img.fsck();
+    let stat = String::from_utf8(img.debugfs("stat /disk2")).unwrap();
+    assert!(stat.contains("//:ext4/:/dev/blk1"), "{stat}");
 }

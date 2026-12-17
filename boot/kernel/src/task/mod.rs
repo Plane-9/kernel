@@ -351,9 +351,6 @@ pub fn fds() -> Arc<Mutex<FdTable>> {
 pub fn cwd() -> Path {
     resources().cwd.lock().clone()
 }
-pub fn set_cwd(path: Path) {
-    *resources().cwd.lock() = path;
-}
 pub fn namespace() -> Arc<Namespace> {
     resources().ns.lock().clone()
 }
@@ -377,6 +374,16 @@ pub fn namespace_of(id: u64) -> Option<Arc<Namespace>> {
 }
 pub fn cwd_of(id: u64) -> Option<Path> {
     Some(resources_of(id)?.cwd.lock().clone())
+}
+pub fn set_cwd(path: Path) {
+    *resources().cwd.lock() = path;
+}
+pub fn set_cwd_of(id: u64, path: Path) -> Option<()> {
+    *resources_of(id)?.cwd.lock() = path;
+    Some(())
+}
+pub fn children_of(id: u64) -> Vec<u64> {
+    try_with(|s| s.children(id)).unwrap_or_default()
 }
 
 pub fn replace_current_space(

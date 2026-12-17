@@ -35,6 +35,9 @@ enum Entry {
     Rule(u64, usize),
     Cwd(u64),
     Parent(u64),
+    WaitDir(u64),
+    /// `/proc/<pid>/wait/<child>`: reading it blocks until the child exits.
+    Wait(u64, u64),
 }
 
 const PID_SHIFT: u32 = 32;
@@ -55,6 +58,8 @@ impl Entry {
             Entry::Rule(pid, i) => (pid, 6, i as u64),
             Entry::Cwd(pid) => (pid, 7, 0),
             Entry::Parent(pid) => (pid, 8, 0),
+            Entry::WaitDir(pid) => (pid, 9, 0),
+            Entry::Wait(pid, child) => (pid, 10, child),
         };
         NodeId(((pid + 1) << PID_SHIFT) | (kind << KIND_SHIFT) | (index & INDEX_MASK))
     }
@@ -81,6 +86,8 @@ impl Entry {
             6 => Entry::Rule(pid, index),
             7 => Entry::Cwd(pid),
             8 => Entry::Parent(pid),
+            9 => Entry::WaitDir(pid),
+            10 => Entry::Wait(pid, index as u64),
             _ => return Err(FileSystemError::Stale),
         })
     }
@@ -96,15 +103,25 @@ impl Entry {
             | Entry::NsDir(pid)
             | Entry::Rule(pid, _)
             | Entry::Cwd(pid)
-            | Entry::Parent(pid) => Some(pid),
+            | Entry::Parent(pid)
+            | Entry::WaitDir(pid)
+            | Entry::Wait(pid, _) => Some(pid),
         }
     }
 
     fn kind(self) -> NodeKind {
         match self {
-            Entry::Root | Entry::Proc(_) | Entry::FdDir(_) | Entry::NsDir(_) => NodeKind::Directory,
+            Entry::Root
+            | Entry::Proc(_)
+            | Entry::FdDir(_)
+            | Entry::NsDir(_)
+            | Entry::WaitDir(_) => NodeKind::Directory,
             Entry::Myself | Entry::Fd(..) | Entry::Parent(_) => NodeKind::Symlink,
-            Entry::Ctrl(_) | Entry::Status(_) | Entry::Rule(..) | Entry::Cwd(_) => NodeKind::File,
+            Entry::Ctrl(_)
+            | Entry::Status(_)
+            | Entry::Rule(..)
+            | Entry::Cwd(_)
+            | Entry::Wait(..) => NodeKind::File,
         }
     }
 }
@@ -117,6 +134,7 @@ const PROC_FILES: &[(&str, fn(u64) -> Entry)] = &[
     ("ns", Entry::NsDir),
     ("cwd", Entry::Cwd),
     ("parent", Entry::Parent),
+    ("wait", Entry::WaitDir),
 ];
 
 /// The task behind `pid`, if it still runs.
@@ -136,6 +154,7 @@ fn check(entry: Entry) -> Result<TaskInfo> {
         Entry::Fd(pid, fd) => fd_target(pid, fd).is_some(),
         Entry::Rule(pid, i) => rule_text(pid, i).is_some(),
         Entry::Parent(_) => info.parent.is_some(),
+        Entry::Wait(pid, child) => task::children_of(pid).contains(&child),
         _ => true,
     };
     if exists {
@@ -207,6 +226,11 @@ fn contents(entry: Entry, info: &TaskInfo) -> Result<String> {
             .map(|cwd| format!("{}\n", cwd))
             .ok_or(FileSystemError::NotFound),
         Entry::Rule(pid, i) => rule_text(pid, i).ok_or(FileSystemError::NotFound),
+        // Only the parent may collect the status, or it would be lost to it.
+        Entry::Wait(pid, _) if pid != task::current() => Err(FileSystemError::PermissionDenied),
+        Entry::Wait(_, child) => task::wait(child)
+            .map(|code| format!("{}\n", code))
+            .ok_or(FileSystemError::NotFound),
         Entry::Ctrl(_) => Err(FileSystemError::PermissionDenied),
         _ => Err(FileSystemError::IsADirectory),
     }
@@ -226,8 +250,46 @@ fn control(pid: u64, command: &str) -> Result<()> {
         }),
         "attach" => attach::attach(pid, &args),
         "detach" => attach::detach(pid, &args),
+        "dup" => dup(pid, &args),
         _ => Err(FileSystemError::InvalidArgument),
     }
+}
+
+/// `dup OLD NEW`: makes descriptor `NEW` the same open file as `OLD`.
+fn dup(pid: u64, args: &[&str]) -> Result<()> {
+    let [old, new] = args else {
+        return Err(FileSystemError::InvalidArgument);
+    };
+    let parse = |fd: &str| fd.parse().map_err(|_| FileSystemError::InvalidArgument);
+    let (old, new) = (parse(old)?, parse(new)?);
+    let fds = task::fds_of(pid).ok_or(FileSystemError::NotFound)?;
+    let mut fds = fds.lock();
+    fds.get(old).ok_or(FileSystemError::NotFound)?;
+    if old == new {
+        return Ok(());
+    }
+    // Closing can block (e.g. a pipe end), so it happens after the lock.
+    let replaced = fds.remove(new);
+    fds.dup_to(old, new);
+    drop(fds);
+    drop(replaced);
+    Ok(())
+}
+
+/// Changes the working directory of `pid`, resolving `text` against the current one.
+fn change_dir(pid: u64, text: &str) -> Result<()> {
+    let text = text.trim_end_matches('\n');
+    let path = if text.starts_with('/') {
+        Path::new(text)?
+    } else {
+        task::cwd_of(pid)
+            .ok_or(FileSystemError::NotFound)?
+            .join(text)
+    };
+    if !fs::stat(&path)?.is_dir() {
+        return Err(FileSystemError::NotADirectory);
+    }
+    task::set_cwd_of(pid, path).ok_or(FileSystemError::NotFound)
 }
 
 pub struct ProcProvider;
@@ -268,6 +330,13 @@ impl FileSystemProvider for ProcProvider {
                 let i = name.parse().map_err(|_| FileSystemError::NotFound)?;
                 Entry::Rule(pid, i)
             }
+            Entry::WaitDir(pid) => {
+                let child = name.parse().map_err(|_| FileSystemError::NotFound)?;
+                if child > INDEX_MASK {
+                    return Err(FileSystemError::NotFound);
+                }
+                Entry::Wait(pid, child)
+            }
             _ => return Err(FileSystemError::NotADirectory),
         };
         // Bigger fds or rule indexes would not survive packing
@@ -292,6 +361,7 @@ impl FileSystemProvider for ProcProvider {
                 0o777,
             ),
             _ if matches!(entry, Entry::Ctrl(_)) => (NodeData::File { size: None }, 0o222),
+            _ if matches!(entry, Entry::Cwd(_)) => (NodeData::File { size: None }, 0o644),
             _ => (NodeData::File { size: None }, 0o444),
         };
         Ok(Metadata {
@@ -354,6 +424,11 @@ impl FileSystemProvider for ProcProvider {
                     push(i.to_string(), Entry::Rule(pid, i));
                 }
             }
+            Entry::WaitDir(pid) => {
+                for child in task::children_of(pid) {
+                    push(child.to_string(), Entry::Wait(pid, child));
+                }
+            }
             _ => return Err(FileSystemError::NotADirectory),
         }
         Ok(None)
@@ -362,14 +437,13 @@ impl FileSystemProvider for ProcProvider {
     fn write(&self, node: NodeId, _offset: u64, buf: &[u8]) -> Result<usize> {
         let entry = Entry::unpack(node)?;
         check(entry)?;
-        let Entry::Ctrl(pid) = entry else {
-            return Err(match entry.kind() {
-                NodeKind::Directory => FileSystemError::IsADirectory,
-                _ => FileSystemError::PermissionDenied,
-            });
-        };
-        let command = core::str::from_utf8(buf).map_err(|_| FileSystemError::InvalidData)?;
-        control(pid, command.trim())?;
+        let text = core::str::from_utf8(buf).map_err(|_| FileSystemError::InvalidData)?;
+        match entry {
+            Entry::Ctrl(pid) => control(pid, text.trim())?,
+            Entry::Cwd(pid) => change_dir(pid, text)?,
+            _ if entry.kind() == NodeKind::Directory => return Err(FileSystemError::IsADirectory),
+            _ => return Err(FileSystemError::PermissionDenied),
+        }
         Ok(buf.len())
     }
 }

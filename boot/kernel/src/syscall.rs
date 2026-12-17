@@ -143,7 +143,7 @@ fn sys_open(path_ptr: u64, path_len: u64, flags: u64) -> SysResult {
         .create(flags & of::CREATE != 0)
         .truncate(flags & of::TRUNC != 0);
 
-    let path = fs::canonicalize(&path).map_err(|_| ENOENT)?;
+    let path = fs::absolute(path.as_str()).map_err(|_| ENOENT)?;
     let file = fs::open(&path, opts).map_err(|_| ENOENT)?;
     let fd = task::fds().lock().insert(file);
     Ok(fd as u64)
@@ -417,9 +417,12 @@ fn sys_pipe(fds_ptr: u64) -> SysResult {
 fn sys_chdir(path_ptr: u64, path_len: u64) -> SysResult {
     let bytes = copy_user_bytes(path_ptr, path_len)?;
     let s = core::str::from_utf8(&bytes).map_err(|_| EINVAL)?;
-    let path = Path::new(s).map_err(|_| EINVAL)?;
+    let path = fs::absolute(s).map_err(|_| ENOENT)?;
     if !path.exists() {
         return Err(ENOENT);
+    }
+    if fs::stat(&path).map(|m| m.kind) != Ok(NodeData::Directory) {
+        return Err(ENOTDIR);
     }
     task::set_cwd(path);
     Ok(0)

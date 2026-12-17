@@ -4,7 +4,7 @@
 mod node;
 mod registry;
 
-pub use registry::disk::{register_disk, find_disk};
+pub use registry::disk::{find_disk, register_disk};
 
 use alloc::{
     string::{String, ToString},

@@ -77,6 +77,11 @@ pub fn exit(code: i32) -> ! {
     loop {}
 }
 
+pub fn exit_thread(code: i32) -> ! {
+    unsafe { syscall3(sysnum::EXIT, code as u64, abi::exit_flags::THREAD, 0) };
+    loop {}
+}
+
 pub fn write(fd: u64, buf: &[u8]) -> Result<usize> {
     write_at(fd, buf, CURRENT_OFFSET)
 }

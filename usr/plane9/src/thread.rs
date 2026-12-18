@@ -1,4 +1,5 @@
-//! Threads: processes that share memory, open files and the working directory.
+//! Threads: tasks of one process, sharing its memory, files, namespace and working directory.
+//! Killing or exiting the process ends all of them, and a panic in any ends the process.
 
 use alloc::{boxed::Box, sync::Arc, vec};
 use spin::Mutex;
@@ -44,15 +45,16 @@ where
 extern "C" fn start(arg: u64) -> ! {
     let main = unsafe { Box::from_raw(arg as *mut Box<dyn FnOnce()>) };
     main();
-    sys::exit(0)
+    raw::exit_thread(0)
 }
 
 impl<T> JoinHandle<T> {
-    pub fn pid(&self) -> u64 {
+    /// The thread's task id, which `/proc` lists it under.
+    pub fn id(&self) -> u64 {
         self.pid
     }
 
-    /// Waits for the thread; `Err` if it ended without returning, as on a panic.
+    /// Waits for the thread; `Err` if it ended without returning.
     pub fn join(mut self) -> Result<T> {
         sys::wait(self.pid)?;
         drop(self.stack.take());

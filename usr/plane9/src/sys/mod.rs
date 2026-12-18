@@ -7,6 +7,7 @@ use crate::{
     raw,
 };
 
+/// Ends the whole process, every thread included.
 pub fn exit(code: i32) -> ! {
     raw::exit(code);
 }
@@ -90,7 +91,7 @@ pub fn getpid() -> Result<u64> {
     let status = fs::read_to_string("/proc/self/status")?;
     status
         .lines()
-        .find_map(|line| line.strip_prefix("pid "))
+        .find_map(|line| line.strip_prefix("process "))
         .and_then(|pid| pid.parse().ok())
         .ok_or(Error::EINVAL)
 }

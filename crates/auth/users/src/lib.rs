@@ -143,6 +143,14 @@ impl UserDb {
             .map(|(name, _)| name)
     }
 
+    pub fn groups_of(&self, user: &str) -> Vec<u32> {
+        self.groups
+            .values()
+            .filter(|group| group.members.contains(user))
+            .map(|group| group.gid)
+            .collect()
+    }
+
     /// The user also gets a group of the same name, with the same id.
     pub fn add_user(&mut self, name: &str) -> Result<u32> {
         if !valid_name(name) {
@@ -295,6 +303,7 @@ mod tests {
         db.add_group("wheel").unwrap();
         db.add_member("wheel", "sys").unwrap();
         db.add_member("wheel", "alice").unwrap();
+        assert_eq!(db.groups_of("alice"), [1001]);
         db.set_shell("alice", "/bin/other").unwrap();
         assert_eq!(UserDb::parse(&db.serialize()).unwrap(), db);
         assert_eq!(

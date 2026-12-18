@@ -5,8 +5,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use alloc::{string::String, vec::Vec};
 
 use crate::fs::{
-    self, DirEntry, FileSystemError, Metadata, Node, NodeData, Path, Permissions, Result,
-    StatChanges, pipe,
+    self, Credentials, DirEntry, FileSystemError, Metadata, Node, NodeData, Path, Permissions,
+    Result, StatChanges, pipe,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -302,12 +302,21 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<File> {
     let new_file = NodeData::File { size: None };
     let perms = Permissions::from_octal(fs::FILE_PERMS);
 
-    fs::with_ns(|vfs, ns| {
-        let located = match vfs.locate_in(ns, path) {
+    fs::with_ns(|vfs, ns, cred| {
+        let located = match vfs.locate_in(ns, cred, path) {
             Ok(_) if options.create_new => return Err(FileSystemError::AlreadyExists),
-            Ok(located) => located,
+            Ok(located) => {
+                let read = if mode.is_read() { Credentials::READ } else { 0 };
+                let write = if mode.is_write() {
+                    Credentials::WRITE
+                } else {
+                    0
+                };
+                vfs.check(cred, located.node, read | write)?;
+                located
+            }
             Err(FileSystemError::NotFound) if options.create || options.create_new => {
-                vfs.create_at_in(ns, path, new_file, perms, fs::owner())?
+                vfs.create_at_in(ns, cred, path, new_file, perms, fs::owner())?
             }
             Err(err) => return Err(err),
         };

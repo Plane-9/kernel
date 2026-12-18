@@ -10,8 +10,8 @@ pub use file::*;
 
 use alloc::{string::String, sync::Arc, vec::Vec};
 use fsp::{
-    AttachSpec, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData, Owner,
-    Permissions, Result, StatChanges,
+    AttachSpec, Credentials, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData,
+    Owner, Permissions, Result, StatChanges,
 };
 use ramfs::RamFsProvider;
 use vfs::{Located, Namespace, Node, Path, Vfs, VfsBuilder};
@@ -61,10 +61,11 @@ pub fn with_vfs<R>(f: impl FnOnce(&mut Vfs) -> R) -> R {
 
 /// Like `with_vfs`, also passing a snapshot of the current task's namespace;
 /// before `task::init` the namespace is empty.
-pub fn with_ns<R>(f: impl FnOnce(&mut Vfs, &Namespace) -> R) -> R {
+pub fn with_ns<R>(f: impl FnOnce(&mut Vfs, &Namespace, Option<&Credentials>) -> R) -> R {
     let empty = Namespace::new();
     let ns = task::try_namespace();
-    with_vfs(|vfs| f(vfs, ns.as_deref().unwrap_or(&empty)))
+    let cred = task::try_credentials();
+    with_vfs(|vfs| f(vfs, ns.as_deref().unwrap_or(&empty), cred.as_deref()))
 }
 
 /// Who new nodes belong to: the current process, or sys before there is one.
@@ -101,7 +102,15 @@ pub const SYMLINK_PERMS: u16 = 0o777;
 
 /// The node at `path`, following symlinks and attachments.
 pub fn resolve(path: &Path) -> Result<Node> {
-    with_ns(|vfs, ns| vfs.resolve_in(ns, path))
+    with_ns(|vfs, ns, cred| vfs.resolve_in(ns, cred, path))
+}
+
+fn resolve_for(path: &Path, want: u8) -> Result<Node> {
+    with_ns(|vfs, ns, cred| {
+        let node = vfs.resolve_in(ns, cred, path)?;
+        vfs.check(cred, node, want)?;
+        Ok(node)
+    })
 }
 
 /// The node at `path` and the real path to it.
@@ -113,7 +122,7 @@ pub fn locate(path: &Path) -> Result<Located> {
         curr.join(path.as_str())
     };
 
-    with_ns(|vfs, ns| vfs.locate_in(ns, path))
+    with_ns(|vfs, ns, cred| vfs.locate_in(ns, cred, path))
 }
 
 pub fn locate_target(ns: &Namespace, path: &Path) -> Result<Located> {
@@ -123,7 +132,7 @@ pub fn locate_target(ns: &Namespace, path: &Path) -> Result<Located> {
         task::cwd().join(path.as_str())
     };
 
-    with_ns(|vfs, _| vfs.locate_target_in(ns, path))
+    with_ns(|vfs, _, cred| vfs.locate_target_in(ns, cred, path))
 }
 
 /// The real path: symlinks replaced by their targets, `..` applied to the real parent.
@@ -137,8 +146,8 @@ pub fn exists(path: &Path) -> bool {
 
 /// Metadata of what `path` points to, following symlinks and attachments.
 pub fn stat(path: &Path) -> Result<Metadata> {
-    with_ns(|vfs, ns| {
-        let node = vfs.resolve_in(ns, path)?;
+    with_ns(|vfs, ns, cred| {
+        let node = vfs.resolve_in(ns, cred, path)?;
         vfs.stat(node)
     })
 }
@@ -149,8 +158,8 @@ pub fn stat_for(node: Node) -> Result<Metadata> {
 
 /// Metadata of the symlink or attachment itself when `path` ends in one.
 pub fn stat_no_follow(path: &Path) -> Result<Metadata> {
-    with_ns(|vfs, ns| {
-        let node = vfs.resolve_no_follow_in(ns, path)?;
+    with_ns(|vfs, ns, cred| {
+        let node = vfs.resolve_no_follow_in(ns, cred, path)?;
         vfs.stat(node)
     })
 }
@@ -165,12 +174,12 @@ pub fn is_file(path: &Path) -> bool {
 
 /// Every entry of the directory at `path`, sorted as the provider returns them.
 pub fn read_dir(path: &Path) -> Result<Vec<DirEntry>> {
-    with_ns(|vfs, ns| vfs.read_dir_in(ns, path))
+    with_ns(|vfs, ns, cred| vfs.read_dir_in(ns, cred, path))
 }
 
 /// Reads up to `buf.len()` bytes at `offset`. Returns 0 at the end of the file.
 pub fn read(path: &Path, offset: u64, buf: &mut [u8]) -> Result<usize> {
-    let node = resolve(path)?;
+    let node = resolve_for(path, Credentials::READ)?;
     provider_of(node)?.read(node.id, offset, buf)
 }
 
@@ -186,7 +195,7 @@ pub fn read_to_string(path: &Path) -> Result<String> {
 
 /// Writes `buf` at `offset` in an existing file. Returns how many bytes were written.
 pub fn write(path: &Path, offset: u64, buf: &[u8]) -> Result<usize> {
-    let node = resolve(path)?;
+    let node = resolve_for(path, Credentials::WRITE)?;
     provider_of(node)?.write(node.id, offset, buf)
 }
 
@@ -232,18 +241,28 @@ pub fn attach(path: &Path, spec: AttachSpec) -> Result<Located> {
 
 /// Creates any kind of node with explicit permissions.
 pub fn create(path: &Path, data: NodeData, perms: u16) -> Result<Located> {
-    with_ns(|vfs, ns| vfs.create_at_in(ns, path, data, Permissions::from_octal(perms), owner()))
+    with_ns(|vfs, ns, cred| {
+        vfs.create_at_in(
+            ns,
+            cred,
+            path,
+            data,
+            Permissions::from_octal(perms),
+            owner(),
+        )
+    })
 }
 
 /// Removes the file, empty directory, symlink or attachment at `path`
 pub fn remove(path: &Path) -> Result<()> {
-    with_ns(|vfs, ns| vfs.remove_at_in(ns, path))
+    with_ns(|vfs, ns, cred| vfs.remove_at_in(ns, cred, path))
 }
 
 /// Applies `changes` to what `path` points to.
 pub fn set_stat(path: &Path, changes: &StatChanges) -> Result<()> {
-    with_ns(|vfs, ns| {
-        let node = vfs.resolve_in(ns, path)?;
+    with_ns(|vfs, ns, cred| {
+        let node = vfs.resolve_in(ns, cred, path)?;
+        vfs.check_change(cred, node, changes)?;
         vfs.set_stat(node, changes)
     })
 }
@@ -261,13 +280,16 @@ pub fn truncate(path: &Path, size: u64) -> Result<()> {
 
 /// Renames a path into another. Fails with `CrossFsp` if the two paths are on different providers.
 pub fn rename(old_path: &Path, new_path: &Path) -> Result<()> {
-    with_ns(|vfs, ns| {
+    with_ns(|vfs, ns, cred| {
         let old_parent = old_path.parent().ok_or(FileSystemError::InvalidPath)?;
-        let old_parent = vfs.resolve_in(ns, old_parent)?;
+        let old_parent = vfs.resolve_in(ns, cred, old_parent)?;
         let old_name = old_path.file_name().ok_or(FileSystemError::InvalidPath)?;
         let new_parent = new_path.parent().ok_or(FileSystemError::InvalidPath)?;
-        let new_parent = vfs.resolve_in(ns, new_parent)?;
+        let new_parent = vfs.resolve_in(ns, cred, new_parent)?;
         let new_name = new_path.file_name().ok_or(FileSystemError::InvalidPath)?;
+        for parent in [old_parent, new_parent] {
+            vfs.check(cred, parent, Credentials::WRITE | Credentials::EXEC)?;
+        }
 
         vfs.rename(old_parent, old_name, new_parent, new_name)
     })

@@ -529,6 +529,7 @@ dependencies = [
  "ext4",
  "fsp",
  "galadriel",
+ "keys",
  "lazy_static",
  "memory",
  "pc-keyboard",

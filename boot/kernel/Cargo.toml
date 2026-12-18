@@ -20,6 +20,7 @@ fsp = { path = "../../crates/fs/fsp" }
 block = { path = "../../crates/fs/block" }
 ramfs = { path = "../../crates/fs/ramfs" }
 ext4 = { path = "../../crates/fs/ext4" }
+keys = { path = "../../crates/auth/keys" }
 galadriel = { path = "../../crates/execution/galadriel" }
 sched = { path = "../../crates/execution/sched" }
 userbin = { path = "../../crates/execution/userbin" }

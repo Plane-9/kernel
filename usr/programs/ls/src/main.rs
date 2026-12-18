@@ -99,11 +99,18 @@ fn date(secs: u64) -> String {
 }
 
 fn print_long(items: &[Item]) {
-    let width = items
-        .iter()
-        .map(|i| i.meta.as_ref().map_or(1, |m| m.len().to_string().len()))
-        .max()
-        .unwrap_or(1);
+    let width = |f: fn(&Metadata) -> u64| {
+        items
+            .iter()
+            .map(|i| i.meta.as_ref().map_or(1, |m| f(m).to_string().len()))
+            .max()
+            .unwrap_or(1)
+    };
+    let (uids, gids, width) = (
+        width(|m| m.uid() as u64),
+        width(|m| m.gid() as u64),
+        width(Metadata::len),
+    );
     for item in items {
         let kind = match item.kind {
             Kind::File => '-',
@@ -115,10 +122,12 @@ fn print_long(items: &[Item]) {
             Some(meta) => {
                 let perms = meta.permissions();
                 println!(
-                    "{kind}{}{}{} {:>width$} {:>16} {}",
+                    "{kind}{}{}{} {:>uids$} {:>gids$} {:>width$} {:>16} {}",
                     rwx(perms.owner()),
                     rwx(perms.group()),
                     rwx(perms.other()),
+                    meta.uid(),
+                    meta.gid(),
                     meta.len(),
                     date(meta.modified()),
                     colored(item),
@@ -126,7 +135,9 @@ fn print_long(items: &[Item]) {
             }
             // A broken symlink or attachment has nothing to show.
             None => println!(
-                "{kind}????????? {:>width$} {:>16} {}",
+                "{kind}????????? {:>uids$} {:>gids$} {:>width$} {:>16} {}",
+                "?",
+                "?",
                 "?",
                 "?",
                 colored(item)

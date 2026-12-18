@@ -6,7 +6,7 @@ use alloc::{string::String, vec::Vec};
 
 use crate::fs::{
     self, Credentials, DirEntry, FileSystemError, Metadata, Node, NodeData, Path, Permissions,
-    Result, StatChanges, pipe,
+    Result, StatChanges, pipe, server,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -47,6 +47,7 @@ enum Backend {
     /// The real path at open time and the node it led to.
     Node(Path, Node),
     Pipe(pipe::End),
+    Server(server::Endpoint),
 }
 
 impl File {
@@ -78,11 +79,22 @@ impl File {
         (end(read, FileMode::Read), end(write, FileMode::Write))
     }
 
+    /// The server's end of the provider type `name`: requests are read, replies written.
+    pub fn serve(name: &str) -> Result<File> {
+        Ok(File {
+            backend: Backend::Server(server::serve(name)?),
+            offset: AtomicU64::new(0),
+            mode: FileMode::ReadWrite,
+            append: false,
+        })
+    }
+
     pub fn read(&self, buf: &mut [u8]) -> Result<usize> {
         self.require(self.mode.is_read())?;
         let node = match &self.backend {
             Backend::Node(_, node) => *node,
             Backend::Pipe(end) => return end.read(buf),
+            Backend::Server(end) => return end.read(buf),
         };
         let offset = self.offset.load(Ordering::SeqCst);
         let read = fs::provider_of(node)?.read(node.id, offset, buf)?;
@@ -95,6 +107,7 @@ impl File {
         let node = match &self.backend {
             Backend::Node(_, node) => *node,
             Backend::Pipe(end) => return end.write(buf),
+            Backend::Server(end) => return end.write(buf),
         };
         let provider = fs::provider_of(node)?;
         let offset = if self.append {
@@ -188,19 +201,19 @@ impl File {
         fs::with_vfs(|vfs| vfs.read_dir_all(node))
     }
 
-    /// The real path at open time; it does not follow later renames. `None` for pipes.
+    /// The real path at open time; it does not follow later renames. `None` for channels.
     pub fn path(&self) -> Option<&Path> {
         match &self.backend {
             Backend::Node(path, _) => Some(path),
-            Backend::Pipe(_) => None,
+            Backend::Pipe(_) | Backend::Server(_) => None,
         }
     }
 
-    /// `None` for pipes.
+    /// `None` for channels.
     pub fn node(&self) -> Option<Node> {
         match &self.backend {
             Backend::Node(_, node) => Some(*node),
-            Backend::Pipe(_) => None,
+            Backend::Pipe(_) | Backend::Server(_) => None,
         }
     }
 

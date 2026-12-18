@@ -4,6 +4,7 @@
 
 mod file;
 mod pipe;
+mod server;
 pub mod providers;
 
 pub use file::*;

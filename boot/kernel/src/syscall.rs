@@ -47,7 +47,7 @@ pub extern "C" fn dispatch(regs: &mut TrapFrame) {
         sysnum::RENAME => sys_rename(regs[0], regs[1], regs[2], regs[3]),
         sysnum::YIELD => sys_yield(),
         sysnum::SLEEP => sys_sleep(regs[0]),
-        sysnum::DEFFSP => sys_deffsp(regs[0], regs[1], regs[2]),
+        sysnum::DEFFSP => sys_deffsp(regs[0], regs[1]),
         sysnum::FSYNC => sys_fsync(regs[0]),
         sysnum::CHMOD => sys_chmod(regs[0], regs[1], regs[2]),
         _ => Err(ENOSYS),
@@ -494,8 +494,14 @@ fn sys_sleep(ms: u64) -> SysResult {
     Ok(0)
 }
 
-fn sys_deffsp(_name_ptr: u64, _name_len: u64, _chan_fd: u64) -> SysResult {
-    Err(ENOSYS)
+fn sys_deffsp(name_ptr: u64, name_len: u64) -> SysResult {
+    if name_len > NAME_MAX as u64 {
+        return Err(ENAMETOOLONG);
+    }
+    let bytes = copy_user_bytes(name_ptr, name_len)?;
+    let name = core::str::from_utf8(&bytes).map_err(|_| EINVAL)?;
+    let file = File::serve(name).map_err(errno)?;
+    Ok(task::fds().lock().insert(file) as u64)
 }
 
 fn sys_fsync(_fd: u64) -> SysResult {

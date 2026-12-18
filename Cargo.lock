@@ -535,6 +535,7 @@ dependencies = [
  "console",
  "ext4",
  "fsp",
+ "fsproto",
  "galadriel",
  "keys",
  "lazy_static",

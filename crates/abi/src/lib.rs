@@ -32,7 +32,7 @@ pub mod sysnum {
     pub const YIELD: u64 = 19;
     /// SLEEP(ms)
     pub const SLEEP: u64 = 20;
-    /// DEFFSP(name_ptr, name_len, chan_fd) -> (-EEXIST | 0)
+    /// DEFFSP(name_ptr, name_len) -> (-EEXIST | chan_fd)
     pub const DEFFSP: u64 = 22;
     /// FSYNC(fd)
     pub const FSYNC: u64 = 23;

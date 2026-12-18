@@ -4,15 +4,26 @@
 extern crate alloc;
 
 use alloc::format;
-use plane9::{entry, env, eprintln, error::Result, fs::OpenOptions, sys};
+use plane9::{
+    entry, env, eprintln,
+    error::Result,
+    fs::{self, File, OpenOptions, Permissions},
+    sys,
+};
 
 entry!(main);
+
+const KEYS_DB: &str = "/etc/keys.db";
+const KEYS: &str = "/etc/keys";
 
 fn main() {
     if let Some(root) = env::args().find_map(|arg| arg.strip_prefix("root=")) {
         if let Err(e) = attach_root(root) {
             eprintln!("init: cannot attach {} at /: {}", root, e);
         }
+    }
+    if let Err(e) = start_keys() {
+        eprintln!("init: cannot start {}: {}", KEYS, e);
     }
 
     loop {
@@ -27,6 +38,20 @@ fn attach_root(root: &str) -> Result<()> {
     ctrl.write(format!("attach B / {}", root).as_bytes())?;
     ctrl.write(b"attach R /dev //:dev")?;
     ctrl.write(b"attach R /proc //:proc")?;
+    Ok(())
+}
+
+fn start_keys() -> Result<()> {
+    fs::create_dir_all("/etc")?;
+    if fs::metadata(KEYS_DB).is_err() {
+        File::create(KEYS_DB)?;
+    }
+    fs::set_permissions(KEYS_DB, Permissions::from_mode(0))?;
+    if fs::metadata(KEYS).is_err() {
+        fs::attach(KEYS, &format!("//:keys/:{}", KEYS_DB))?;
+    }
+    // Walking into it starts the provider, bound to the file as init sees it.
+    fs::metadata(KEYS)?;
     Ok(())
 }
 

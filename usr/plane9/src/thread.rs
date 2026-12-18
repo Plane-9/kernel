@@ -2,11 +2,12 @@
 //! Killing or exiting the process ends all of them, and a panic in any ends the process.
 
 use alloc::{boxed::Box, sync::Arc, vec};
-use spin::Mutex;
 
 use crate::{
     error::{Error, Result},
-    raw, sys,
+    raw,
+    sync::Mutex,
+    sys,
 };
 
 const STACK_SIZE: usize = 64 * 1024;

@@ -77,6 +77,23 @@ pub fn exit(code: i32) -> ! {
     loop {}
 }
 
+pub fn futex(
+    word: &core::sync::atomic::AtomicU32,
+    op: u64,
+    value: u32,
+    timeout_ns: u64,
+) -> Result<u64> {
+    check(unsafe {
+        syscall4(
+            sysnum::FUTEX,
+            word.as_ptr() as u64,
+            op,
+            value as u64,
+            timeout_ns,
+        )
+    })
+}
+
 pub fn exit_thread(code: i32) -> ! {
     unsafe { syscall3(sysnum::EXIT, code as u64, abi::exit_flags::THREAD, 0) };
     loop {}

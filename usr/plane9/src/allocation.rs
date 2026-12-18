@@ -1,7 +1,7 @@
+use crate::sync::Mutex;
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::{NonNull, null_mut};
 use linked_list_allocator::Heap;
-use spin::Mutex;
 
 pub struct Allocator(Mutex<Heap>);
 

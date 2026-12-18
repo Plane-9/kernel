@@ -29,6 +29,7 @@ impl core::fmt::Display for Error {
             errno::ENAMETOOLONG => write!(f, "File name too long")?,
             errno::ENOSYS => write!(f, "Function not implemented")?,
             errno::ENOTEMPTY => write!(f, "Directory not empty")?,
+            errno::ETIMEDOUT => write!(f, "Timed out")?,
             _ => return write!(f, "Unknown error: {}", self.0),
         }
 
@@ -62,6 +63,7 @@ impl Error {
     pub const ENAMETOOLONG: Error = Error(errno::ENAMETOOLONG);
     pub const ENOSYS: Error = Error(errno::ENOSYS);
     pub const ENOTEMPTY: Error = Error(errno::ENOTEMPTY);
+    pub const ETIMEDOUT: Error = Error(errno::ETIMEDOUT);
 }
 
 pub(crate) fn check<R: TryFrom<u64>>(ret: i64) -> Result<R> {

@@ -7,7 +7,6 @@ edition = "2024"
 abi.workspace = true
 fsp.workspace = true
 fsproto.workspace = true
-spin = "0.9"
 linked_list_allocator = "0.9.0"
 
 [features]

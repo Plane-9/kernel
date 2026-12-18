@@ -1,5 +1,6 @@
 use crate::{cons, print, println};
-use alloc::{collections::VecDeque, string::String, sync::Arc};
+use alloc::{collections::VecDeque, format, string::String, sync::Arc};
+use console::CursorShape;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{
@@ -15,7 +16,8 @@ pub struct Cons {
     echo: Arc<AtomicBool>,
 }
 
-/// `/dev/consctl`: `echo off` hides what is typed, as for passwords; `echo on` shows it again.
+/// `/dev/consctl`: `echo on|off` shows or hides what is typed, as for passwords;
+/// `cursor off|block|line|underline` sets how the cursor is drawn.
 pub struct ConsCtl {
     echo: Arc<AtomicBool>,
 }
@@ -87,27 +89,46 @@ impl Device for Cons {
 
 impl Device for ConsCtl {
     fn read(&self, _file: usize, offset: u64, buf: &mut [u8]) -> Result<usize> {
-        let state: &[u8] = if self.echo.load(Ordering::Relaxed) {
-            b"echo on\n"
+        let echo = if self.echo.load(Ordering::Relaxed) {
+            "on"
         } else {
-            b"echo off\n"
+            "off"
         };
-        let rest = state.get(offset as usize..).unwrap_or_default();
+        let cursor = SHAPES
+            .iter()
+            .find(|(_, shape)| *shape == cons::cursor_shape())
+            .map_or("off", |(name, _)| name);
+        let state = format!("echo {}\ncursor {}\n", echo, cursor);
+        let rest = state.as_bytes().get(offset as usize..).unwrap_or_default();
         let n = rest.len().min(buf.len());
         buf[..n].copy_from_slice(&rest[..n]);
         Ok(n)
     }
 
     fn write(&self, _file: usize, _offset: u64, buf: &[u8]) -> Result<usize> {
-        let echo = match core::str::from_utf8(buf).map(str::trim) {
-            Ok("echo on") => true,
-            Ok("echo off") => false,
+        let command = core::str::from_utf8(buf).map_err(|_| FileSystemError::InvalidData)?;
+        match command.trim().split_once(' ') {
+            Some(("echo", "on")) => self.echo.store(true, Ordering::Relaxed),
+            Some(("echo", "off")) => self.echo.store(false, Ordering::Relaxed),
+            Some(("cursor", name)) => {
+                let (_, shape) = SHAPES
+                    .iter()
+                    .find(|(shape, _)| *shape == name)
+                    .ok_or(FileSystemError::InvalidArgument)?;
+                cons::set_cursor_shape(*shape);
+            }
             _ => return Err(FileSystemError::InvalidArgument),
-        };
-        self.echo.store(echo, Ordering::Relaxed);
+        }
         Ok(buf.len())
     }
 }
+
+const SHAPES: [(&str, CursorShape); 4] = [
+    ("off", CursorShape::Off),
+    ("block", CursorShape::Block),
+    ("line", CursorShape::Line),
+    ("underline", CursorShape::Underline),
+];
 
 pub fn register() -> Result<()> {
     let echo = Arc::new(AtomicBool::new(true));

@@ -1,7 +1,7 @@
 use core::{cell::RefCell, fmt::Write};
 
 use alloc::boxed::Box;
-use console::{Color, Console, font::NotoSansMonoFont};
+use console::{Color, Console, CursorShape, font::NotoSansMonoFont};
 use spin::Mutex;
 
 use crate::drivers::framebuffer::FramebufferWriter;
@@ -78,6 +78,14 @@ pub fn backspace() {
     with_console(|console| {
         console.backspace();
     });
+}
+
+pub fn set_cursor_shape(shape: CursorShape) {
+    with_console(|console| console.set_cursor_shape(shape));
+}
+
+pub fn cursor_shape() -> CursorShape {
+    with_console(|console| console.cursor_shape()).unwrap_or(CursorShape::Off)
 }
 
 pub fn set_font_size(size: u16) {

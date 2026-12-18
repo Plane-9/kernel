@@ -211,6 +211,16 @@ pub fn symlink<P: AsRef<Path>, L: AsRef<Path>>(path: P, target: L) -> Result<()>
     raw::create(path.as_ref().as_str(), &["sym", target.as_ref().as_str()])
 }
 
+pub fn attach<P: AsRef<Path>>(path: P, spec: &str) -> Result<()> {
+    let rest = spec.strip_prefix("//:").ok_or(Error::EINVAL)?;
+    let (provider, args) = rest.split_once("/:").unwrap_or((rest, ""));
+    if provider.is_empty() || provider.contains('/') {
+        return Err(Error::EINVAL);
+    }
+    let path = path::absolute(path)?;
+    raw::create(path.as_str(), &["att", provider, args])
+}
+
 pub fn hardlink<P: AsRef<Path>, L: AsRef<Path>>(path: P, target: L) -> Result<()> {
     raw::create(path.as_ref().as_str(), &["hard", target.as_ref().as_str()])
 }

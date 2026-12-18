@@ -7,14 +7,13 @@ use alloc::format;
 use plane9::{
     entry, env, eprintln,
     error::Result,
-    fs::{self, File, OpenOptions, Permissions},
+    fs::{self, OpenOptions, Permissions},
     sys,
 };
 
 entry!(main);
 
-const KEYS_DB: &str = "/etc/keys.db";
-const KEYS: &str = "/etc/keys";
+const SYS: &[u8] = b"user:sys:0:0:/:/bin/sh\ngroup:sys:0:\n";
 
 fn main() {
     if let Some(root) = env::args().find_map(|arg| arg.strip_prefix("root=")) {
@@ -22,8 +21,10 @@ fn main() {
             eprintln!("init: cannot attach {} at /: {}", root, e);
         }
     }
-    if let Err(e) = start_keys() {
-        eprintln!("init: cannot start {}: {}", KEYS, e);
+    for (provider, mode, initial) in [("users", 0o644, SYS), ("keys", 0, &[][..])] {
+        if let Err(e) = start(provider, mode, initial) {
+            eprintln!("init: cannot start /etc/{}: {}", provider, e);
+        }
     }
 
     loop {
@@ -41,17 +42,20 @@ fn attach_root(root: &str) -> Result<()> {
     Ok(())
 }
 
-fn start_keys() -> Result<()> {
+fn start(provider: &str, mode: u32, initial: &[u8]) -> Result<()> {
+    let path = format!("/etc/{}", provider);
+    let db = format!("{}.db", path);
     fs::create_dir_all("/etc")?;
-    if fs::metadata(KEYS_DB).is_err() {
-        File::create(KEYS_DB)?;
+    if fs::metadata(&db).is_err() {
+        let file = OpenOptions::new().write(true).create(true).open(&db)?;
+        file.write(initial)?;
     }
-    fs::set_permissions(KEYS_DB, Permissions::from_mode(0))?;
-    if fs::metadata(KEYS).is_err() {
-        fs::attach(KEYS, &format!("//:keys/:{}", KEYS_DB))?;
+    fs::set_permissions(&db, Permissions::from_mode(mode))?;
+    if fs::metadata(&path).is_err() {
+        fs::attach(&path, &format!("//:{}/:{}", provider, db))?;
     }
     // Walking into it starts the provider, bound to the file as init sees it.
-    fs::metadata(KEYS)?;
+    fs::metadata(&path)?;
     Ok(())
 }
 

@@ -259,6 +259,36 @@ pub fn rfork(flags: u64) -> Result<u64> {
     check(unsafe { syscall3(sysnum::RFORK, flags, 0, 0) })
 }
 
+/// Starts `entry(arg)` in a new process sharing this one's memory, on `stack`.
+/// The child never returns here: it exits when `entry` does.
+pub unsafe fn rfork_thread(
+    flags: u64,
+    stack: u64,
+    entry: extern "C" fn(u64) -> !,
+    arg: u64,
+) -> Result<u64> {
+    let ret: i64;
+    unsafe {
+        core::arch::asm!(
+            "int 0x80",
+            "test rax, rax",
+            "jnz 2f",
+            "xor ebp, ebp",
+            "mov rdi, r13",
+            "call r12",
+            "ud2",
+            "2:",
+            inlateout("rax") sysnum::RFORK as i64 => ret,
+            in("rdi") flags | abi::rfork_flags::RFMEM,
+            in("rsi") stack,
+            in("rdx") 0,
+            in("r12") entry,
+            in("r13") arg,
+        );
+    }
+    check(ret)
+}
+
 fn to_null_separated<T: AsRef<str>>(args: &[T], null_terminated: bool) -> alloc::string::String {
     let mut nul_sep = alloc::string::String::new();
     for (i, arg) in args.iter().enumerate() {

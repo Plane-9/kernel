@@ -16,3 +16,5 @@ pub mod rt;
 #[cfg(feature = "alloc")]
 pub mod srv;
 pub mod sys;
+#[cfg(feature = "alloc")]
+pub mod thread;

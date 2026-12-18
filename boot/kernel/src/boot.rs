@@ -15,6 +15,7 @@ use core::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+use alloc::{format, string::String, vec::Vec};
 use bootloader_api::{
     BootInfo,
     info::{FrameBuffer, MemoryRegions},
@@ -27,7 +28,9 @@ use crate::{
     arch::{self, gdt, interrupts},
     cons,
     drivers::{self, framebuffer::FramebufferWriter, pit::FREQUENCY_HZ, virtio},
-    exec, fs, input, log, task,
+    exec,
+    fs::{self, providers::dev::disks},
+    input, log, task,
 };
 
 pub fn main(boot_info: &'static mut BootInfo) -> ! {
@@ -114,7 +117,9 @@ fn init_tasks() {
 fn start_userland() -> ! {
     install_bin();
 
-    let init = exec::spawn_path("init", &Path::new("/bin/init").unwrap(), &[])
+    let root = root_spec();
+    let args: Vec<&str> = root.iter().map(String::as_str).collect();
+    let init = exec::spawn_path("init", &Path::new("/bin/init").unwrap(), &args)
         .expect("failed to spawn init");
     kok!("init started");
 
@@ -123,6 +128,14 @@ fn start_userland() -> ! {
 
     let code = task::idle_until_exit(init);
     panic!("init exited: {code:?}");
+}
+
+fn root_spec() -> Option<String> {
+    let (name, _) = disks()
+        .into_iter()
+        .find(|(_, disk)| ext4::Ext4::probe(&**disk))?;
+    kok!("root filesystem found on /dev/{}", name);
+    Some(format!("root=//:ext4/:/dev/{}", name))
 }
 
 /// Copies the embedded user programs into /bin.

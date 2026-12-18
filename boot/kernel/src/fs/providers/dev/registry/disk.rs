@@ -1,4 +1,4 @@
-use alloc::{collections::BTreeMap, format, string::String, sync::Arc, vec};
+use alloc::{collections::BTreeMap, format, string::String, sync::Arc, vec, vec::Vec};
 use block::{BlockDevice, read_mbr};
 use fsp::{FileSystemError, Permissions, Result};
 
@@ -11,6 +11,14 @@ const CTRL: usize = 1;
 static NEXT: spin::Mutex<BTreeMap<&'static str, u32>> = spin::Mutex::new(BTreeMap::new());
 static DISKS: spin::Mutex<BTreeMap<String, Arc<dyn BlockDevice>>> =
     spin::Mutex::new(BTreeMap::new());
+
+pub fn disks() -> Vec<(String, Arc<dyn BlockDevice>)> {
+    DISKS
+        .lock()
+        .iter()
+        .map(|(name, disk)| (name.clone(), disk.clone()))
+        .collect()
+}
 
 /// Accepts "blk0p1" or "/dev/blk0p1".
 pub fn find_disk(name: &str) -> Option<Arc<dyn BlockDevice>> {

@@ -1,4 +1,5 @@
 use alloc::sync::Arc;
+use fsp::Credentials;
 use spin::Mutex;
 use vfs::{Namespace, Path};
 
@@ -16,6 +17,7 @@ pub struct Resources<F> {
     /// Copy-on-write, so readers take a snapshot instead of holding the lock.
     pub ns: Arc<Mutex<Arc<Namespace>>>,
     pub cwd: Arc<Mutex<Path>>,
+    pub cred: Arc<Mutex<Arc<Credentials>>>,
 }
 
 impl<F> Clone for Resources<F> {
@@ -24,6 +26,7 @@ impl<F> Clone for Resources<F> {
             fds: self.fds.clone(),
             ns: self.ns.clone(),
             cwd: self.cwd.clone(),
+            cred: self.cred.clone(),
         }
     }
 }
@@ -34,6 +37,7 @@ impl<F> Resources<F> {
             fds: Arc::new(Mutex::new(FdTable::new())),
             ns: Arc::new(Mutex::new(Arc::new(Namespace::new()))),
             cwd: Arc::new(Mutex::new(Path::root())),
+            cred: Arc::new(Mutex::new(Arc::new(Credentials::default()))),
         }
     }
 
@@ -42,6 +46,7 @@ impl<F> Resources<F> {
             fds: fork(&self.fds, share.fds),
             ns: fork(&self.ns, share.ns),
             cwd: fork(&self.cwd, share.cwd),
+            cred: fork(&self.cred, false),
         }
     }
 
@@ -51,6 +56,7 @@ impl<F> Resources<F> {
             fds: Arc::new(Mutex::new(fds)),
             ns: fork(&self.ns, false),
             cwd: fork(&self.cwd, false),
+            cred: fork(&self.cred, false),
         }
     }
 }

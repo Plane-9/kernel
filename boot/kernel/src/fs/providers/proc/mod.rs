@@ -38,6 +38,7 @@ enum Entry {
     WaitDir(u64),
     /// `/proc/<pid>/wait/<child>`: reading it blocks until the child exits.
     Wait(u64, u64),
+    User(u64),
 }
 
 const PID_SHIFT: u32 = 32;
@@ -60,6 +61,7 @@ impl Entry {
             Entry::Parent(pid) => (pid, 8, 0),
             Entry::WaitDir(pid) => (pid, 9, 0),
             Entry::Wait(pid, child) => (pid, 10, child),
+            Entry::User(pid) => (pid, 11, 0),
         };
         NodeId(((pid + 1) << PID_SHIFT) | (kind << KIND_SHIFT) | (index & INDEX_MASK))
     }
@@ -88,6 +90,7 @@ impl Entry {
             8 => Entry::Parent(pid),
             9 => Entry::WaitDir(pid),
             10 => Entry::Wait(pid, index as u64),
+            11 => Entry::User(pid),
             _ => return Err(FileSystemError::Stale),
         })
     }
@@ -105,7 +108,8 @@ impl Entry {
             | Entry::Cwd(pid)
             | Entry::Parent(pid)
             | Entry::WaitDir(pid)
-            | Entry::Wait(pid, _) => Some(pid),
+            | Entry::Wait(pid, _)
+            | Entry::User(pid) => Some(pid),
         }
     }
 
@@ -121,7 +125,8 @@ impl Entry {
             | Entry::Status(_)
             | Entry::Rule(..)
             | Entry::Cwd(_)
-            | Entry::Wait(..) => NodeKind::File,
+            | Entry::Wait(..)
+            | Entry::User(_) => NodeKind::File,
         }
     }
 }
@@ -135,6 +140,7 @@ const PROC_FILES: &[(&str, fn(u64) -> Entry)] = &[
     ("cwd", Entry::Cwd),
     ("parent", Entry::Parent),
     ("wait", Entry::WaitDir),
+    ("user", Entry::User),
 ];
 
 /// The task behind `pid`, if it still runs.
@@ -231,6 +237,16 @@ fn contents(entry: Entry, info: &TaskInfo) -> Result<String> {
         Entry::Wait(_, child) => task::wait(child)
             .map(|code| format!("{}\n", code))
             .ok_or(FileSystemError::NotFound),
+        Entry::User(pid) => {
+            let cred = task::credentials_of(pid).ok_or(FileSystemError::NotFound)?;
+            let groups: Vec<String> = cred.groups.iter().map(u32::to_string).collect();
+            Ok(format!(
+                "uid {}\ngid {}\ngroups {}\n",
+                cred.uid,
+                cred.gid,
+                groups.join(" ")
+            ))
+        }
         Entry::Ctrl(_) => Err(FileSystemError::PermissionDenied),
         _ => Err(FileSystemError::IsADirectory),
     }
@@ -360,14 +376,17 @@ impl FileSystemProvider for ProcProvider {
                 },
                 0o777,
             ),
-            _ if matches!(entry, Entry::Ctrl(_)) => (NodeData::File { size: None }, 0o222),
+            _ if matches!(entry, Entry::Ctrl(_)) => (NodeData::File { size: None }, 0o200),
             _ if matches!(entry, Entry::Cwd(_)) => (NodeData::File { size: None }, 0o644),
             _ => (NodeData::File { size: None }, 0o444),
         };
         Ok(Metadata {
             kind,
             perms: Permissions::from_octal(perms),
-            owner: Owner::default(),
+            owner: entry
+                .pid()
+                .and_then(task::credentials_of)
+                .map_or(Owner::default(), |cred| cred.owner()),
             modified: None,
             generation: 0,
         })

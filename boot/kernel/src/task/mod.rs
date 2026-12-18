@@ -9,6 +9,7 @@ use crate::{
     task::switch::switch,
 };
 use alloc::{boxed::Box, collections::VecDeque, sync::Arc, vec::Vec};
+use fsp::Credentials;
 use memory::{self, space::AddressSpace};
 use sched::{IDLE, Switch, Task};
 use spin::Mutex;
@@ -365,6 +366,13 @@ pub fn update_namespace_of(id: u64, f: impl FnOnce(&mut Namespace)) -> Option<()
     let ns = try_with(|s| s.get(id).map(|t| t.data.res.ns.clone()))??;
     f(Arc::make_mut(&mut ns.lock()));
     Some(())
+}
+pub fn try_credentials() -> Option<Arc<Credentials>> {
+    let cred = try_with(|s| s.current_task().data.res.cred.clone())?;
+    Some(cred.lock().clone())
+}
+pub fn credentials_of(id: u64) -> Option<Arc<Credentials>> {
+    Some(resources_of(id)?.cred.lock().clone())
 }
 pub fn fds_of(id: u64) -> Option<Arc<Mutex<FdTable>>> {
     Some(resources_of(id)?.fds)

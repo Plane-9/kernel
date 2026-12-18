@@ -834,6 +834,7 @@ dependencies = [
 name = "sched"
 version = "0.1.0"
 dependencies = [
+ "fsp",
  "spin",
  "time",
  "vfs",

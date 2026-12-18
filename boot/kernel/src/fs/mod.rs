@@ -67,6 +67,11 @@ pub fn with_ns<R>(f: impl FnOnce(&mut Vfs, &Namespace) -> R) -> R {
     with_vfs(|vfs| f(vfs, ns.as_deref().unwrap_or(&empty)))
 }
 
+/// Who new nodes belong to: the current process, or sys before there is one.
+pub fn owner() -> Owner {
+    task::try_credentials().map_or(Owner::default(), |cred| cred.owner())
+}
+
 /// Detaches the provider instances no namespace uses anymore.
 /// Detaching can wait for a device, so it runs after the VFS lock is released.
 pub fn release_unused() {
@@ -227,15 +232,7 @@ pub fn attach(path: &Path, spec: AttachSpec) -> Result<Located> {
 
 /// Creates any kind of node with explicit permissions.
 pub fn create(path: &Path, data: NodeData, perms: u16) -> Result<Located> {
-    with_ns(|vfs, ns| {
-        vfs.create_at_in(
-            ns,
-            path,
-            data,
-            Permissions::from_octal(perms),
-            Owner::default(),
-        )
-    })
+    with_ns(|vfs, ns| vfs.create_at_in(ns, path, data, Permissions::from_octal(perms), owner()))
 }
 
 /// Removes the file, empty directory, symlink or attachment at `path`

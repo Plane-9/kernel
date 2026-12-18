@@ -162,6 +162,38 @@ pub struct Owner {
     pub gid: u32,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Credentials {
+    pub uid: u32,
+    pub gid: u32,
+    pub groups: Vec<u32>,
+}
+
+impl Credentials {
+    pub const READ: u8 = 0b100;
+    pub const WRITE: u8 = 0b010;
+    pub const EXEC: u8 = 0b001;
+
+    pub fn owner(&self) -> Owner {
+        Owner {
+            uid: self.uid,
+            gid: self.gid,
+        }
+    }
+
+    /// No bypass, as in Plan 9: sys is held back by modes like anyone else.
+    pub fn may(&self, meta: &Metadata, want: u8) -> bool {
+        let bits = if meta.owner.uid == self.uid {
+            meta.perms.owner
+        } else if meta.owner.gid == self.gid || self.groups.contains(&meta.owner.gid) {
+            meta.perms.group
+        } else {
+            meta.perms.other
+        };
+        bits.to_bits() & want == want
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Metadata {
     pub kind: NodeData,

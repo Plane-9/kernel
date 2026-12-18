@@ -5,7 +5,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use alloc::{string::String, vec::Vec};
 
 use crate::fs::{
-    self, DirEntry, FileSystemError, Metadata, Node, NodeData, Owner, Path, Permissions, Result,
+    self, DirEntry, FileSystemError, Metadata, Node, NodeData, Path, Permissions, Result,
     StatChanges, pipe,
 };
 
@@ -307,7 +307,7 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<File> {
             Ok(_) if options.create_new => return Err(FileSystemError::AlreadyExists),
             Ok(located) => located,
             Err(FileSystemError::NotFound) if options.create || options.create_new => {
-                vfs.create_at_in(ns, path, new_file, perms, Owner::default())?
+                vfs.create_at_in(ns, path, new_file, perms, fs::owner())?
             }
             Err(err) => return Err(err),
         };

@@ -1,0 +1,11 @@
+[package]
+name = "keys"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+
+[dependencies]
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+# The kernel runs without SSE, so the portable SHA-256 must be used.
+sha2 = { version = "0.10", default-features = false, features = ["force-soft"] }
+subtle = { version = "2.6", default-features = false }

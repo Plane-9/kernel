@@ -126,7 +126,7 @@ fn read_directory(file: &File, path: &Path, ptr: u64, len: u64) -> SysResult {
 
     // The file offset is always a multiple of SIZE.
     let offset = file.seek(fs::SeekFrom::Current(0)).map_err(|_| EIO)?;
-    let entries = fs::read_dir(path).map_err(|_| EIO)?;
+    let entries = fs::read_dir(path).map_err(errno)?;
 
     let mut out = Vec::new();
     for entry in entries.iter().skip(offset as usize / SIZE).take(len / SIZE) {
@@ -167,7 +167,7 @@ fn sys_open(path_ptr: u64, path_len: u64, flags: u64) -> SysResult {
         .truncate(flags & of::TRUNC != 0);
 
     let path = fs::absolute(path.as_str()).map_err(|_| ENOENT)?;
-    let file = fs::open(&path, opts).map_err(|_| ENOENT)?;
+    let file = fs::open(&path, opts).map_err(errno)?;
     let fd = task::fds().lock().insert(file);
     Ok(fd as u64)
 }
@@ -367,11 +367,7 @@ fn sys_remove(path_ptr: u64, path_len: u64) -> SysResult {
     let path_str = core::str::from_utf8(&path_bytes).map_err(|_| EINVAL)?;
     let path = Path::new(path_str).map_err(|_| EINVAL)?;
 
-    fs::remove(&path).map_err(|e| match e {
-        FileSystemError::NotFound => ENOENT,
-        FileSystemError::NotEmpty => ENOTEMPTY,
-        _ => EIO,
-    })?;
+    fs::remove(&path).map_err(errno)?;
     Ok(0)
 }
 
@@ -416,7 +412,7 @@ fn sys_stat(path_ptr: u64, path_len: u64, stat_ptr: u64) -> SysResult {
     let s = core::str::from_utf8(&bytes).map_err(|_| EINVAL)?;
     let path = Path::new(s).map_err(|_| EINVAL)?;
 
-    let node = fs::resolve(&path).map_err(|_| ENOENT)?;
+    let node = fs::resolve(&path).map_err(errno)?;
     let meta = fs::stat_for(node).map_err(|_| EIO)?;
     write_stat(stat_ptr, &to_stat(node, &meta))
 }
@@ -480,11 +476,8 @@ fn sys_rename(
     let new_str = core::str::from_utf8(&new_bytes).map_err(|_| EINVAL)?;
     let new_path = Path::new(new_str).map_err(|_| EINVAL)?;
 
-    match fs::rename(&old_path, &new_path) {
-        Ok(()) => Ok(0),
-        Err(FileSystemError::CrossFsp) => Err(EXDEV),
-        Err(_) => Err(EIO),
-    }
+    fs::rename(&old_path, &new_path).map_err(errno)?;
+    Ok(0)
 }
 
 fn sys_yield() -> SysResult {

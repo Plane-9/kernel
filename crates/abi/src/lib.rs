@@ -40,7 +40,7 @@ pub mod sysnum {
     pub const MMAP: u64 = 24;
     /// RESERVED
     pub const MUNMAP: u64 = 25;
-    /// RFORK(flags) -> pid
+    /// RFORK(flags, stack) -> pid; `stack` is where an RFMEM child starts
     pub const RFORK: u64 = 26;
     /// EXEC(path_ptr, path_len, args_ptr, args_len) -> (-ENOEXEC | noreturn)
     pub const EXEC: u64 = 27;
@@ -92,12 +92,14 @@ pub mod open_flags {
 pub mod rfork_flags {
     /// Create a new process
     pub const RFPROC: u64 = 1;
-    /// Copy the parent's FD table
+    /// Copy the parent's FD table; without it, the table is shared
     pub const RFFD: u64 = 2;
     /// Copy the parent's NS
     pub const RFNS: u64 = 4;
     /// Do not wait for the child
     pub const RFNOWAIT: u64 = 8;
+    /// Share the address space and the working directory, as threads do
+    pub const RFMEM: u64 = 16;
 }
 
 #[repr(C)]

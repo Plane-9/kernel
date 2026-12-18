@@ -244,12 +244,8 @@ pub fn spawn_user_with_fds(
     )
 }
 
-pub fn fork_current(space: Arc<AddressSpace>, share_ns: bool, frame: &TrapFrame) -> Option<u64> {
-    let res = resources().fork(Share {
-        fds: false,
-        ns: share_ns,
-        cwd: false,
-    });
+pub fn fork_current(space: Arc<AddressSpace>, share: Share, frame: &TrapFrame) -> Option<u64> {
+    let res = resources().fork(share);
     let name = info(current())?.name;
     insert_task(&name, res, Some(space), None, new_user_stack(frame)?)
 }

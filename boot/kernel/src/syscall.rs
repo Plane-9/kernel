@@ -4,7 +4,7 @@ use abi::{
     CURRENT_OFFSET, DirEntry, NAME_MAX, Stat, StatChanges as RawChanges,
     errno::*,
     kind, open_flags as of,
-    rfork_flags::{RFFD, RFNS, RFPROC},
+    rfork_flags::{RFFD, RFMEM, RFNS, RFPROC},
     setstat, sysnum,
 };
 use alloc::{string::ToString, sync::Arc, vec::Vec};
@@ -38,7 +38,7 @@ pub extern "C" fn dispatch(regs: &mut TrapFrame) {
             let args_len = regs.r10;
             sys_exec(path_ptr, path_len, args_ptr, args_len, regs)
         }
-        sysnum::RFORK => sys_rfork(regs.rdi, regs),
+        sysnum::RFORK => sys_rfork(regs.rdi, regs.rsi, regs),
         sysnum::CREATE => sys_create(regs[0], regs[1], regs[2], regs[3]),
         sysnum::REMOVE => sys_remove(regs[0], regs[1]),
         sysnum::PIPE => sys_pipe(regs[0]),
@@ -524,17 +524,30 @@ fn sys_fsync(_fd: u64) -> SysResult {
     Ok(0) // TODO: implement fsync when we have a filesystem that supports it
 }
 
-fn sys_rfork(flags: u64, frame: &TrapFrame) -> SysResult {
-    let required = RFPROC | RFFD;
-    if flags & required != required || flags & !(required | RFNS) != 0 {
+fn sys_rfork(flags: u64, stack: u64, frame: &TrapFrame) -> SysResult {
+    if flags & RFPROC == 0 || flags & !(RFPROC | RFFD | RFNS | RFMEM) != 0 {
         return Err(EINVAL);
     }
     let space = task::space().ok_or(EINVAL)?;
-    let child_space = space.try_clone().ok_or(ENOMEM)?;
-    let child_space = Arc::try_new(child_space).map_err(|_| ENOMEM)?;
     let mut child = *frame;
     child.rax = 0;
-    task::fork_current(child_space, flags & RFNS == 0, &child).ok_or(ENOMEM)
+    let shared = flags & RFMEM != 0;
+    let child_space = if shared {
+        // The child cannot share the parent's stack, so it gets its own.
+        if stack % 16 != 0 || stack < USER_BASE || stack > USER_END {
+            return Err(EINVAL);
+        }
+        child.rsp = stack;
+        space
+    } else {
+        Arc::try_new(space.try_clone().ok_or(ENOMEM)?).map_err(|_| ENOMEM)?
+    };
+    let share = task::Share {
+        fds: flags & RFFD == 0,
+        ns: flags & RFNS == 0,
+        cwd: shared,
+    };
+    task::fork_current(child_space, share, &child).ok_or(ENOMEM)
 }
 
 fn check(ptr: u64, len: u64, write: bool) -> Result<(), i64> {

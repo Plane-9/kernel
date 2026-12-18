@@ -46,6 +46,11 @@ fn components(path: &[u8]) -> impl DoubleEndedIterator<Item = &[u8]> {
 }
 
 impl Ext4 {
+    pub fn probe(dev: &dyn BlockDevice) -> bool {
+        let mut raw = vec![0u8; SUPERBLOCK_SIZE];
+        read_bytes(dev, SUPERBLOCK_OFFSET, &mut raw).is_ok() && Superblock::parse(&raw).is_ok()
+    }
+
     /// Mounts the filesystem on `dev`; `clock` gives the time, in Unix seconds.
     pub fn mount(dev: Arc<dyn BlockDevice>, clock: fn() -> u64) -> Result<Self> {
         let sector = dev.block_size();

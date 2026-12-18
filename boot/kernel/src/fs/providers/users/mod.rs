@@ -7,13 +7,17 @@ use alloc::{
     vec::Vec,
 };
 use fsp::{
-    Attaching, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData, NodeId, NodeKind,
-    Owner, Permissions, Result,
+    Attaching, Credentials, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData,
+    NodeId, NodeKind, Owner, Permissions, Result,
 };
 use spin::Mutex;
 use users::UserDb;
 
-use super::backed::{Backing, Single};
+use super::{
+    backed::{Backing, Single},
+    keys,
+};
+use crate::task;
 
 pub struct UsersProvider(Arc<Users>);
 
@@ -32,6 +36,7 @@ enum Entry {
     Groups,
     User(String),
     Field(String, Field),
+    Auth(String),
     Group(String),
     GroupId(String),
     Members(String),
@@ -92,7 +97,7 @@ fn error(e: users::Error) -> FileSystemError {
 fn exists(db: &UserDb, entry: &Entry) -> bool {
     match entry {
         Entry::Root | Entry::Users | Entry::Groups => true,
-        Entry::User(name) | Entry::Field(name, _) => db.user(name).is_some(),
+        Entry::User(name) | Entry::Field(name, _) | Entry::Auth(name) => db.user(name).is_some(),
         Entry::Group(name) | Entry::GroupId(name) | Entry::Members(name) => {
             db.group(name).is_some()
         }
@@ -104,7 +109,7 @@ fn exists(db: &UserDb, entry: &Entry) -> bool {
 
 fn kind(entry: &Entry) -> NodeKind {
     match entry {
-        Entry::Field(..) | Entry::GroupId(_) | Entry::Member(..) => NodeKind::File,
+        Entry::Field(..) | Entry::Auth(_) | Entry::GroupId(_) | Entry::Member(..) => NodeKind::File,
         _ => NodeKind::Directory,
     }
 }
@@ -141,6 +146,7 @@ impl Users {
                 .gid
                 .to_string(),
             Entry::Member(..) => return Ok(String::new()),
+            Entry::Auth(_) => return Err(FileSystemError::PermissionDenied),
             _ => return Err(FileSystemError::IsADirectory),
         };
         Ok(value + "\n")
@@ -164,6 +170,7 @@ impl Users {
             Entry::User(name) => FIELDS
                 .iter()
                 .map(|&(file, field)| (file.to_string(), Entry::Field(name.clone(), field)))
+                .chain([("auth".to_string(), Entry::Auth(name.clone()))])
                 .collect(),
             Entry::Group(name) => alloc::vec![
                 ("id".to_string(), Entry::GroupId(name.clone())),
@@ -181,7 +188,23 @@ impl Users {
         Ok(children)
     }
 
-    // TODO: only sys may change the database, once processes have credentials.
+    fn auth(&self, name: &str, key: &str) -> Result<()> {
+        let user = self
+            .db
+            .lock()
+            .user(name)
+            .cloned()
+            .ok_or(FileSystemError::NotFound)?;
+        keys::check(user.uid, key)?;
+        let groups = self.db.lock().groups_of(name);
+        task::set_credentials(Credentials {
+            uid: user.uid,
+            gid: user.gid,
+            groups,
+        });
+        Ok(())
+    }
+
     fn change(&self, f: impl FnOnce(&mut UserDb) -> users::Result<()>) -> Result<()> {
         let mut db = self.db.lock();
         let mut changed = db.clone();
@@ -230,6 +253,7 @@ impl FileSystemProvider for UsersProvider {
             (_, Entry::Field(_, Field::Id) | Entry::GroupId(_) | Entry::Member(..)) => {
                 (NodeData::File { size: None }, 0o444)
             }
+            (_, Entry::Auth(_)) => (NodeData::File { size: None }, 0o222),
             _ => (NodeData::File { size: None }, 0o644),
         };
         Ok(Metadata {
@@ -265,11 +289,17 @@ impl FileSystemProvider for UsersProvider {
     }
 
     fn write(&self, node: NodeId, _offset: u64, buf: &[u8]) -> Result<usize> {
-        let Entry::Field(name, field) = self.0.entry(node)? else {
-            return Err(FileSystemError::PermissionDenied);
-        };
+        let entry = self.0.entry(node)?;
         let text = core::str::from_utf8(buf).map_err(|_| FileSystemError::InvalidData)?;
         let value = text.strip_suffix('\n').unwrap_or(text);
+        let (name, field) = match entry {
+            Entry::Field(name, field) => (name, field),
+            Entry::Auth(name) => {
+                self.0.auth(&name, value)?;
+                return Ok(buf.len());
+            }
+            _ => return Err(FileSystemError::PermissionDenied),
+        };
         self.0.change(|db| match field {
             Field::Id => Err(users::Error::InvalidValue),
             Field::Group => db.set_group(&name, value),

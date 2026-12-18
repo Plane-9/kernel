@@ -26,6 +26,13 @@ struct Keys {
 
 static SHARED: Single<Keys> = Single::new();
 
+pub fn check(uid: u32, secret: &str) -> Result<()> {
+    SHARED
+        .get()
+        .ok_or(FileSystemError::PermissionDenied)?
+        .check(uid, secret)
+}
+
 fn uid_of(node: NodeId) -> Result<u32> {
     match node.0.checked_sub(1) {
         Some(uid) => u32::try_from(uid).map_err(|_| FileSystemError::Stale),
@@ -39,7 +46,9 @@ fn node_of(uid: u32) -> NodeId {
 
 impl Keys {
     fn set(&self, uid: u32, secret: &str) -> Result<()> {
-        // TODO: only the key's owner or sys, once processes have credentials.
+        if task::try_credentials().is_some_and(|cred| cred.uid != uid && cred.uid != 0) {
+            return Err(FileSystemError::PermissionDenied);
+        }
         let mut salt = [0; SALT_LEN];
         rng::fill(&mut salt);
         let key = Key::new(secret.as_bytes(), salt, ITERATIONS);

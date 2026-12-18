@@ -65,6 +65,10 @@ impl<T> Single<T> {
         Self(Mutex::new(None))
     }
 
+    pub fn get(&self) -> Option<Arc<T>> {
+        self.0.lock().as_ref().map(|(_, state)| state.clone())
+    }
+
     pub fn get_or_init(&self, args: &str, init: impl FnOnce() -> Result<T>) -> Result<Arc<T>> {
         let mut single = self.0.lock();
         if let Some((path, state)) = &*single {

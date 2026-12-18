@@ -371,6 +371,9 @@ pub fn try_credentials() -> Option<Arc<Credentials>> {
     let cred = try_with(|s| s.current_task().data.res.cred.clone())?;
     Some(cred.lock().clone())
 }
+pub fn set_credentials(cred: Credentials) {
+    *resources().cred.lock() = Arc::new(cred);
+}
 pub fn credentials_of(id: u64) -> Option<Arc<Credentials>> {
     Some(resources_of(id)?.cred.lock().clone())
 }

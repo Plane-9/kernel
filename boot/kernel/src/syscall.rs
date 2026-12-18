@@ -331,18 +331,18 @@ fn sys_create(path_ptr: u64, path_len: u64, args_ptr: u64, args_len: u64) -> Sys
                 .map(|num_str| num_str.parse::<u64>().map_err(|_| EINVAL))
                 .transpose()?;
 
-            fs::create(&path, NodeData::File { size }, FILE_PERMS).map_err(|_| EEXIST)?;
+            fs::create(&path, NodeData::File { size }, FILE_PERMS).map_err(errno)?;
             Ok(0)
         }
         &"dir" => {
-            fs::create(&path, NodeData::Directory, DIR_PERMS).map_err(|_| EEXIST)?;
+            fs::create(&path, NodeData::Directory, DIR_PERMS).map_err(errno)?;
             Ok(0)
         }
         &"sym" => {
             let target_str = args.get(1).ok_or(EINVAL)?;
             let target = target_str.to_string();
 
-            fs::create(&path, NodeData::Symlink { target }, SYMLINK_PERMS).map_err(|_| EEXIST)?;
+            fs::create(&path, NodeData::Symlink { target }, SYMLINK_PERMS).map_err(errno)?;
             Ok(0)
         }
         // &"hard" => {}
@@ -355,7 +355,7 @@ fn sys_create(path_ptr: u64, path_len: u64, args_ptr: u64, args_len: u64) -> Sys
                 NodeData::Attachment(AttachSpec { provider, args }),
                 DIR_PERMS,
             )
-            .map_err(|_| EEXIST)?;
+            .map_err(errno)?;
             Ok(0)
         }
         _ => Err(EINVAL),

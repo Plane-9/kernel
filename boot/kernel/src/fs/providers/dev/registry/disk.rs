@@ -51,8 +51,11 @@ impl Device for Storage {
     }
 
     fn perms(&self, file: usize) -> Permissions {
-        let writable = file == DATA && !self.disk.read_only();
-        Permissions::from_octal(if writable { 0o666 } else { 0o444 })
+        Permissions::from_octal(match file {
+            DATA if self.disk.read_only() => 0o400,
+            DATA => 0o600,
+            _ => 0o444,
+        })
     }
 
     fn read(&self, file: usize, offset: u64, buf: &mut [u8]) -> Result<usize> {

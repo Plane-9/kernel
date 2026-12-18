@@ -540,6 +540,7 @@ dependencies = [
  "time",
  "uart_16550",
  "userbin",
+ "users",
  "vfs",
  "virtio-drivers",
  "x86_64",

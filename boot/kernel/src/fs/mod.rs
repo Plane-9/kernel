@@ -40,6 +40,7 @@ pub fn init() -> Result<()> {
     builder.register::<ProcProvider>("proc");
     builder.register::<Ext4Provider>("ext4");
     builder.register::<providers::keys::KeysProvider>("keys");
+    builder.register::<providers::users::UsersProvider>("users");
     init_with(builder, root_spec())
 }
 

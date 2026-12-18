@@ -8,5 +8,8 @@ mod console;
 pub mod font;
 mod screen;
 
-pub use crate::{console::Console, screen::Screen};
+pub use crate::{
+    console::{Console, CursorShape},
+    screen::Screen,
+};
 pub use color::Color;

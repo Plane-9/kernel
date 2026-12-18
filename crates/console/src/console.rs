@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use alloc::{boxed::Box, vec, vec::Vec};
-use core::cell::RefCell;
+use core::{
+    cell::{RefCell, RefMut},
+    ops::{Deref, DerefMut},
+};
 
 use crate::{
     ansi::{self, AnsiAction, AnsiParser},
@@ -45,32 +48,47 @@ impl<S: Screen> Console<S> {
         }
     }
 
+    /// The cursor is taken off the screen while it changes: scrolling would copy it.
+    fn edit(&self) -> Edit<'_, S> {
+        let mut inner = self.inner.borrow_mut();
+        inner.hide_cursor();
+        Edit(inner)
+    }
+
+    pub fn set_cursor_shape(&self, shape: CursorShape) {
+        self.edit().cursor_shape = shape;
+    }
+
+    pub fn cursor_shape(&self) -> CursorShape {
+        self.inner.borrow().cursor_shape
+    }
+
     // ---- Output -----------------------------------------------------------
 
     pub fn put_char(&self, c: char) {
-        self.inner.borrow_mut().put_char(c);
+        self.edit().put_char(c);
     }
 
     pub fn write_string(&self, s: &str) {
-        self.inner.borrow_mut().write_string(s);
+        self.edit().write_string(s);
     }
 
     /// Writes `s` starting at `(x, y)` without moving the cursor.
     /// ANSI sequences are not interpreted; text is clipped at the end of the row.
     pub fn write_at(&self, x: u64, y: u64, s: &str) {
-        self.inner.borrow_mut().write_at(x, y, s);
+        self.edit().write_at(x, y, s);
     }
 
     // ---- Erasing ----------------------------------------------------------
 
     /// Clears the whole screen and moves the cursor to `(0, 0)`.
     pub fn clear(&self) {
-        self.inner.borrow_mut().clear();
+        self.edit().clear();
     }
 
     /// Clears the cursor's row and moves the cursor to its start.
     pub fn clear_line(&self) {
-        let mut inner = self.inner.borrow_mut();
+        let mut inner = self.edit();
         let y = inner.cursor_y;
         inner.clear_row(y);
         inner.cursor_x = 0;
@@ -78,18 +96,18 @@ impl<S: Screen> Console<S> {
 
     /// Clears from the cursor to the end of its row. The cursor does not move.
     pub fn clear_to_end_of_line(&self) {
-        self.inner.borrow_mut().clear_to_end_of_line();
+        self.edit().clear_to_end_of_line();
     }
 
     /// Clears row `y`. The cursor does not move.
     pub fn clear_row(&self, y: u64) {
-        self.inner.borrow_mut().clear_row(y);
+        self.edit().clear_row(y);
     }
 
     /// Moves the cursor back one cell (wrapping to the end of the previous
     /// row)
     pub fn backspace(&self) -> Option<char> {
-        self.inner.borrow_mut().backspace()
+        self.edit().backspace()
     }
 
     // ---- Cells ------------------------------------------------------------
@@ -104,7 +122,7 @@ impl<S: Screen> Console<S> {
 
     /// Replaces the cell at `(x, y)` and redraws it. Out-of-bounds writes are ignored.
     pub fn set_cell(&self, x: u64, y: u64, cell: Cell) {
-        self.inner.borrow_mut().set_cell(x, y, cell);
+        self.edit().set_cell(x, y, cell);
     }
 
     // ---- Cursor -----------------------------------------------------------
@@ -116,17 +134,17 @@ impl<S: Screen> Console<S> {
 
     /// Moves the cursor, clamped to the grid.
     pub fn set_cursor_position(&self, x: u64, y: u64) {
-        self.inner.borrow_mut().set_cursor_position(x, y);
+        self.edit().set_cursor_position(x, y);
     }
 
     // ---- Colors -----------------------------------------------------------
 
     pub fn set_fg(&self, color: Color) {
-        self.inner.borrow_mut().foreground = color;
+        self.edit().foreground = color;
     }
 
     pub fn set_bg(&self, color: Color) {
-        self.inner.borrow_mut().background = color;
+        self.edit().background = color;
     }
 
     /// Returns the current `(foreground, background)` colors.
@@ -136,7 +154,7 @@ impl<S: Screen> Console<S> {
     }
 
     pub fn reset_colors(&self) {
-        let mut inner = self.inner.borrow_mut();
+        let mut inner = self.edit();
         inner.foreground = inner.default_foreground;
         inner.background = inner.default_background;
     }
@@ -158,17 +176,46 @@ impl<S: Screen> Console<S> {
     }
 
     pub fn set_font_size(&self, font_size: u16) {
-        self.inner.borrow_mut().set_font_size(font_size);
+        self.edit().set_font_size(font_size);
     }
 
     pub fn set_font_weight(&self, font_weight: u16) {
-        self.inner.borrow_mut().set_font_weight(font_weight);
+        self.edit().set_font_weight(font_weight);
     }
 
     /// Redraws every cell from the grid.
     pub fn redraw(&self) {
-        self.inner.borrow_mut().redraw();
+        self.edit().redraw();
     }
+}
+
+struct Edit<'a, S: Screen>(RefMut<'a, ConsoleInner<S>>);
+
+impl<S: Screen> Drop for Edit<'_, S> {
+    fn drop(&mut self) {
+        self.0.show_cursor();
+    }
+}
+
+impl<S: Screen> Deref for Edit<'_, S> {
+    type Target = ConsoleInner<S>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<S: Screen> DerefMut for Edit<'_, S> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorShape {
+    Off,
+    Block,
+    Line,
+    Underline,
 }
 
 struct ConsoleInner<S: Screen> {
@@ -179,6 +226,8 @@ struct ConsoleInner<S: Screen> {
     rows: u64,
     cursor_x: u64,
     cursor_y: u64,
+    cursor_shape: CursorShape,
+    drawn_cursor: Option<(u64, u64)>,
     lines: Vec<Vec<Cell>>,
 
     ansi: AnsiParser,
@@ -205,6 +254,8 @@ impl<S: Screen> ConsoleInner<S> {
             rows,
             cursor_x: 0,
             cursor_y: 0,
+            cursor_shape: CursorShape::Off,
+            drawn_cursor: None,
             lines: vec![vec![Cell::blank(foreground, background); cols as usize]; rows as usize],
 
             ansi: AnsiParser::new(),
@@ -294,6 +345,43 @@ impl<S: Screen> ConsoleInner<S> {
     fn set_cursor_position(&mut self, x: u64, y: u64) {
         self.cursor_x = x.min(self.cols - 1);
         self.cursor_y = y.min(self.rows - 1);
+    }
+
+    fn hide_cursor(&mut self) {
+        if let Some((x, y)) = self.drawn_cursor.take()
+            && x < self.cols
+            && y < self.rows
+        {
+            self.draw_cell(x, y);
+        }
+    }
+
+    fn show_cursor(&mut self) {
+        let (x, y) = self.cursor_position();
+        let cell = self.lines[y as usize][x as usize];
+        let (width, height) = (self.font.char_width(), self.font.char_height());
+        let (px, py) = (x * width, y * height);
+        let thickness = (height / 8).max(1);
+        match self.cursor_shape {
+            CursorShape::Off => return,
+            CursorShape::Block => {
+                let inverse = Cell::new(cell.character, cell.background, cell.foreground);
+                self.lines[y as usize][x as usize] = inverse;
+                self.draw_cell(x, y);
+                self.lines[y as usize][x as usize] = cell;
+            }
+            CursorShape::Line => self
+                .screen
+                .fill_rect(px, py, thickness, height, cell.foreground),
+            CursorShape::Underline => self.screen.fill_rect(
+                px,
+                py + height - thickness,
+                width,
+                thickness,
+                cell.foreground,
+            ),
+        }
+        self.drawn_cursor = Some((x, y));
     }
 
     fn newline(&mut self) {

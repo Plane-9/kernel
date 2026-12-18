@@ -28,7 +28,7 @@ fn main() {
     }
 
     loop {
-        let pid = spawn_sh();
+        let pid = spawn_login();
         sys::wait(pid).expect("wait failed");
     }
 }
@@ -59,10 +59,10 @@ fn start(provider: &str, mode: u32, initial: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn spawn_sh() -> u64 {
+fn spawn_login() -> u64 {
     let pid = sys::fork().expect("fork failed");
     if pid == 0 {
-        let path = "/bin/sh";
+        let path = "/bin/login";
         let args = [path];
         sys::exec(path, &args).expect("exec failed");
     }

@@ -24,7 +24,7 @@ use crate::ns::{Namespace, NsSource, ProviderAttach};
 use crate::path::Path;
 use fsp::{
     AttachSpec, Attaching, Credentials, DirEntry, FileSystemError, FileSystemProvider, Metadata,
-    NodeData, NodeId, NodeKind, Owner, Permissions, Result, StatChanges,
+    NodeData, NodeId, NodeKind, Owner, Permissions, ProviderType, Result, StatChanges,
 };
 
 /// Maximum number of attachments and symlinks a single resolution may follow.
@@ -207,6 +207,7 @@ impl VfsBuilder {
                 instances: BTreeMap::new(),
                 by_spec: BTreeMap::new(),
                 mounts: BTreeMap::new(),
+                defined: BTreeMap::new(),
                 next_instance_id: 0,
             }),
             // Placeholder, replaced right below once the root instance exists.
@@ -237,6 +238,7 @@ struct State {
     by_spec: BTreeMap<AttachSpec, InstanceId>,
     /// Instances started for namespace provider mounts; released once the mount is gone.
     mounts: BTreeMap<InstanceId, Weak<ProviderAttach>>,
+    defined: BTreeMap<String, Arc<dyn ProviderType>>,
     next_instance_id: u64,
 }
 
@@ -551,10 +553,12 @@ impl Vfs {
     }
 
     fn instantiate(&self, cx: Cx<'_>, spec: &AttachSpec) -> Result<Arc<dyn FileSystemProvider>> {
-        let constructor = *self
-            .registry
-            .get(&spec.provider)
-            .ok_or(FileSystemError::UnknownProvider)?;
+        let Some(&constructor) = self.registry.get(&spec.provider) else {
+            let defined = self.state.lock().defined.get(&spec.provider).cloned();
+            return defined
+                .ok_or(FileSystemError::UnknownProvider)?
+                .attach(&spec.args);
+        };
         // TODO: trust policy, i.e. whether the attachment's provider may start `spec.provider`.
         if cx.attaching(spec) {
             return Err(FileSystemError::TooManyRedirects);
@@ -568,6 +572,41 @@ impl Vfs {
             ..cx
         };
         constructor(&spec.args, Attacher { vfs: self, cx })
+    }
+
+    pub fn define(&self, name: &str, provider: Arc<dyn ProviderType>) -> Result<()> {
+        let mut state = self.state.lock();
+        if self.registry.contains_key(name) || state.defined.contains_key(name) {
+            return Err(FileSystemError::AlreadyExists);
+        }
+        state.defined.insert(name.to_owned(), provider);
+        Ok(())
+    }
+
+    /// Forgets `name` and its instances: nodes reached through them become stale.
+    pub fn undefine(&self, name: &str) -> Vec<Arc<dyn FileSystemProvider>> {
+        let mut state = self.state.lock();
+        state.defined.remove(name);
+        let mut gone: Vec<InstanceId> = Vec::new();
+        state.by_spec.retain(|spec, instance| {
+            let keep = spec.provider != name;
+            if !keep {
+                gone.push(*instance);
+            }
+            keep
+        });
+        state.mounts.retain(|instance, mount| {
+            let keep = mount
+                .upgrade()
+                .is_none_or(|mount| mount.spec.provider != name);
+            if !keep {
+                gone.push(*instance);
+            }
+            keep
+        });
+        gone.iter()
+            .filter_map(|instance| state.instances.remove(instance))
+            .collect()
     }
 
     /// Removes the instances of namespace mounts that no namespace holds anymore.
@@ -1146,6 +1185,44 @@ mod tests {
         };
         assert_eq!(vfs.check_change(Some(&member), f, &chmod), denied);
         assert!(vfs.check_change(Some(&sys), f, &chmod).is_ok());
+    }
+
+    struct Served;
+
+    impl ProviderType for Served {
+        fn attach(&self, _: &str) -> Result<Arc<dyn FileSystemProvider>> {
+            Ok(Arc::new(Empty))
+        }
+    }
+
+    #[test]
+    fn defined_providers_go_away_with_their_nodes() {
+        let mut builder = VfsBuilder::new();
+        builder.register::<Tree>("tree");
+        let vfs = builder
+            .build(AttachSpec {
+                provider: "tree".into(),
+                args: String::new(),
+            })
+            .unwrap();
+        let spec = AttachSpec {
+            provider: "served".into(),
+            args: String::new(),
+        };
+        let attached = |vfs: &Vfs| vfs.get_or_attach(Cx::new(&Namespace::new(), None), &spec);
+
+        assert_eq!(attached(&vfs).err(), Some(FileSystemError::UnknownProvider));
+        vfs.define("served", Arc::new(Served)).unwrap();
+        assert_eq!(
+            vfs.define("tree", Arc::new(Served)),
+            Err(FileSystemError::AlreadyExists)
+        );
+        let instance = attached(&vfs).unwrap();
+        assert!(vfs.provider(instance).is_ok());
+
+        assert_eq!(vfs.undefine("served").len(), 1);
+        assert_eq!(vfs.provider(instance).err(), Some(FileSystemError::Stale));
+        assert_eq!(attached(&vfs).err(), Some(FileSystemError::UnknownProvider));
     }
 
     #[test]

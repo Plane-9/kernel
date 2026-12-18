@@ -273,6 +273,11 @@ impl Attaching for Unattached {
     }
 }
 
+/// A provider type defined at run time, such as one served from user space.
+pub trait ProviderType: Send + Sync {
+    fn attach(&self, args: &str) -> Result<Arc<dyn FileSystemProvider>>;
+}
+
 pub trait FileSystemProvider: Send + Sync {
     /// Creates a new instance of the provider from the attachment arguments.
     ///

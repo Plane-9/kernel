@@ -21,6 +21,12 @@ pub fn _serial_print(args: core::fmt::Arguments) {
     });
 }
 
+pub fn try_read_byte() -> Option<u8> {
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        SERIAL.lock().inner_mut().try_receive_byte().ok()
+    })
+}
+
 /// Prints to the serial port (COM1). Works before the framebuffer console is
 /// initialized, which makes it the right choice inside exception handlers.
 #[macro_export]

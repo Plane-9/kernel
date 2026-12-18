@@ -1,4 +1,4 @@
-use crate::{cons, print, println};
+use crate::cons;
 use alloc::{collections::VecDeque, format, string::String, sync::Arc};
 use console::CursorShape;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -36,25 +36,25 @@ impl Cons {
         loop {
             match Keyboard::wait_for_key() {
                 Ok(Key::Enter) => {
-                    println!();
+                    cons::write_terminal(format_args!("\n"));
                     line.push('\n');
                     return Some(line);
                 }
                 Ok(Key::Backspace) => {
                     if line.pop().is_some() && echo {
-                        cons::backspace();
+                        cons::backspace_terminal();
                     }
                 }
                 Ok(Key::Control('d')) if line.is_empty() => return None,
                 // Only reaches here with no job in front: drops the line, as shells do.
                 Ok(Key::Control('c')) => {
-                    println!("^C");
+                    cons::write_terminal(format_args!("^C\n"));
                     return Some(String::from("\n"));
                 }
                 Ok(Key::Char(c)) => {
                     line.push(c);
                     if echo {
-                        print!("{}", c);
+                        cons::write_terminal(format_args!("{}", c));
                     }
                 }
                 _ => {}
@@ -82,7 +82,7 @@ impl Device for Cons {
     }
 
     fn write(&self, _file: usize, _offset: u64, buf: &[u8]) -> Result<usize> {
-        print!("{}", String::from_utf8_lossy(buf));
+        cons::write_terminal(format_args!("{}", String::from_utf8_lossy(buf)));
         Ok(buf.len())
     }
 }

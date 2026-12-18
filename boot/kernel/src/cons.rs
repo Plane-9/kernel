@@ -100,6 +100,18 @@ pub fn set_font_weight(weight: u16) {
     });
 }
 
+/// Writes to the screen and the serial port, so the console works from either.
+pub fn write_terminal(args: core::fmt::Arguments) {
+    crate::serial_print!("{}", args);
+    _print(args);
+}
+
+/// Like `backspace`, also on the serial port.
+pub fn backspace_terminal() {
+    crate::serial_print!("\x08");
+    backspace();
+}
+
 #[doc(hidden)]
 pub fn _print(args: core::fmt::Arguments) {
     with_console(|console| {

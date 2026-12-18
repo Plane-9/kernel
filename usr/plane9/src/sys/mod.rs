@@ -81,8 +81,9 @@ pub fn kill(pid: u64) -> Result<()> {
     control(pid, "dead")
 }
 
-pub fn deffsp(path: &str, chan_fd: u64) -> Result<()> {
-    raw::deffsp(path, chan_fd)
+/// Defines the provider type `name`; serve it through the returned channel with `srv::serve`.
+pub fn deffsp(name: &str) -> Result<File> {
+    Ok(File::new(raw::deffsp(name)?))
 }
 
 pub fn getpid() -> Result<u64> {

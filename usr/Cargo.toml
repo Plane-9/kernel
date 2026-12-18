@@ -5,6 +5,8 @@ members = ["plane9", "programs/*"]
 [workspace.dependencies]
 plane9 = { path = "plane9" }
 abi = { path = "../crates/abi" }
+fsp = { path = "../crates/fs/fsp" }
+fsproto = { path = "../crates/fs/fsproto" }
 
 [profile.release]
 panic = "abort"

@@ -44,6 +44,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fsp"
+version = "0.1.0"
+
+[[package]]
+name = "fsproto"
+version = "0.1.0"
+dependencies = [
+ "fsp",
+]
+
+[[package]]
 name = "head"
 version = "0.1.0"
 dependencies = [
@@ -115,6 +126,8 @@ name = "plane9"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "fsp",
+ "fsproto",
  "linked_list_allocator",
  "spin",
 ]

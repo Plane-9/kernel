@@ -245,17 +245,9 @@ pub fn sleep(ms: u64) -> Result<()> {
     Ok(())
 }
 
-pub fn deffsp(name: &str, chan_fd: u64) -> Result<()> {
+pub fn deffsp(name: &str) -> Result<u64> {
     let bytes = name.as_bytes();
-    check::<u64>(unsafe {
-        syscall3(
-            sysnum::DEFFSP,
-            bytes.as_ptr() as u64,
-            bytes.len() as u64,
-            chan_fd,
-        )
-    })?;
-    Ok(())
+    check(unsafe { syscall3(sysnum::DEFFSP, bytes.as_ptr() as u64, bytes.len() as u64, 0) })
 }
 
 pub fn fsync(fd: u64) -> Result<()> {

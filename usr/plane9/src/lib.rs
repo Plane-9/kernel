@@ -13,4 +13,6 @@ pub mod fs;
 pub mod io;
 pub mod path;
 pub mod rt;
+#[cfg(feature = "alloc")]
+pub mod srv;
 pub mod sys;

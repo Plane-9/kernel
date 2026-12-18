@@ -96,10 +96,11 @@ impl File {
             Backend::Pipe(end) => return end.read(buf),
             Backend::Server(end) => return end.read(buf),
         };
-        let offset = self.offset.load(Ordering::SeqCst);
-        let read = fs::provider_of(node)?.read(node.id, offset, buf)?;
-        self.offset.store(offset + read as u64, Ordering::SeqCst);
-        Ok(read)
+        let provider = fs::provider_of(node)?;
+        let offset = self.reserve(buf.len());
+        let read = provider.read(node.id, offset, buf);
+        self.unreserve(buf.len(), &read);
+        read
     }
 
     pub fn write(&self, buf: &[u8]) -> Result<usize> {
@@ -110,14 +111,28 @@ impl File {
             Backend::Server(end) => return end.write(buf),
         };
         let provider = fs::provider_of(node)?;
-        let offset = if self.append {
-            provider.stat(node.id)?.size().unwrap_or(0)
-        } else {
-            self.offset.load(Ordering::SeqCst)
-        };
-        let written = provider.write(node.id, offset, buf)?;
-        self.offset.store(offset + written as u64, Ordering::SeqCst);
-        Ok(written)
+        if self.append {
+            let offset = provider.stat(node.id)?.size().unwrap_or(0);
+            let written = provider.write(node.id, offset, buf)?;
+            self.offset.store(offset + written as u64, Ordering::SeqCst);
+            return Ok(written);
+        }
+        let offset = self.reserve(buf.len());
+        let written = provider.write(node.id, offset, buf);
+        self.unreserve(buf.len(), &written);
+        written
+    }
+
+    /// Moves the position past `len` bytes before the transfer, so tasks sharing this file
+    /// never get the same range.
+    fn reserve(&self, len: usize) -> u64 {
+        self.offset.fetch_add(len as u64, Ordering::SeqCst)
+    }
+
+    /// Gives back what the transfer did not use.
+    fn unreserve(&self, len: usize, done: &Result<usize>) {
+        let unused = len - done.as_ref().map_or(0, |&n| n.min(len));
+        self.offset.fetch_sub(unused as u64, Ordering::SeqCst);
     }
 
     pub fn read_exact(&self, mut buf: &mut [u8]) -> Result<()> {

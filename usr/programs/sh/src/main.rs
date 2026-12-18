@@ -7,8 +7,8 @@ mod executor;
 mod lexer;
 mod parser;
 
-use alloc::string::String;
-use plane9::{entry, env, eprintln, io::Stdin, path::PathBuf, print, sys};
+use alloc::{format, string::String};
+use plane9::{entry, env, eprintln, fs::OpenOptions, io::Stdin, path::PathBuf, print, sys};
 
 use crate::{
     lexer::{LexError, lex},
@@ -21,6 +21,12 @@ fn main() {
     let mut shell = Shell::new();
     shell.run();
     sys::exit(shell.status);
+}
+
+fn set_cursor(shape: &str) {
+    if let Ok(ctl) = OpenOptions::new().write(true).open("/dev/consctl") {
+        let _ = ctl.write(format!("cursor {}", shape).as_bytes());
+    }
 }
 
 pub struct Shell {
@@ -44,7 +50,10 @@ impl Shell {
     fn run(&mut self) {
         while !self.should_exit {
             print!("{}> ", self.cwd.display());
-            if let Some(list) = self.read_list() {
+            set_cursor("block");
+            let list = self.read_list();
+            set_cursor("off");
+            if let Some(list) = list {
                 self.execute(&list);
             }
         }

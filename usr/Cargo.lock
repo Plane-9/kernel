@@ -84,6 +84,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "login"
+version = "0.1.0"
+dependencies = [
+ "plane9",
+]
+
+[[package]]
 name = "ls"
 version = "0.1.0"
 dependencies = [

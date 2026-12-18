@@ -111,6 +111,8 @@ pub struct Stat {
     pub dev: u64,
     pub mtime: u64,
     pub ctime: u64,
+    pub uid: u32,
+    pub gid: u32,
 }
 
 pub mod kind {
@@ -122,7 +124,7 @@ pub mod kind {
     pub const PIPE: u32 = 6;
 }
 
-const _: () = assert!(core::mem::size_of::<Stat>() == 56);
+const _: () = assert!(core::mem::size_of::<Stat>() == 64);
 
 pub const NAME_MAX: usize = 255;
 

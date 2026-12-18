@@ -461,6 +461,8 @@ fn to_stat(node: Node, meta: &Metadata) -> Stat {
         mtime: meta.modified.unwrap_or(0),
         ino: node.id.0,
         dev: node.instance.0,
+        uid: meta.owner.uid,
+        gid: meta.owner.gid,
         ..Default::default() // ctime = 0
     }
 }

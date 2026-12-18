@@ -390,6 +390,14 @@ impl Metadata {
         Permissions::from_mode(self.0.mode)
     }
 
+    pub fn uid(&self) -> u32 {
+        self.0.uid
+    }
+
+    pub fn gid(&self) -> u32 {
+        self.0.gid
+    }
+
     /// Last modification, in Unix seconds; 0 when the provider doesn't track it.
     pub fn modified(&self) -> u64 {
         self.0.mtime

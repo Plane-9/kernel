@@ -1,4 +1,4 @@
-use abi::{CURRENT_OFFSET, Stat, sysnum};
+use abi::{CURRENT_OFFSET, Stat, StatChanges, sysnum};
 
 use crate::error::{Result, check};
 
@@ -175,14 +175,14 @@ pub fn remove(path: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn chmod(path: &str, mode: u32) -> Result<()> {
+pub fn setstat(path: &str, changes: &StatChanges) -> Result<()> {
     let bytes = path.as_bytes();
     check::<u64>(unsafe {
         syscall3(
-            sysnum::CHMOD,
+            sysnum::SETSTAT,
             bytes.as_ptr() as u64,
             bytes.len() as u64,
-            mode as u64,
+            changes as *const StatChanges as u64,
         )
     })?;
     Ok(())

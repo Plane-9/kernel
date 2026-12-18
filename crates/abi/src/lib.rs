@@ -44,8 +44,8 @@ pub mod sysnum {
     pub const RFORK: u64 = 26;
     /// EXEC(path_ptr, path_len, args_ptr, args_len) -> (-ENOEXEC | noreturn)
     pub const EXEC: u64 = 27;
-    /// CHMOD(path_ptr, path_len, mode)
-    pub const CHMOD: u64 = 28;
+    /// SETSTAT(path_ptr, path_len, changes_ptr): applies a `StatChanges`
+    pub const SETSTAT: u64 = 28;
 }
 
 /// READ and WRITE at this offset use the file position.
@@ -115,6 +115,29 @@ pub struct Stat {
     pub uid: u32,
     pub gid: u32,
 }
+
+/// The fields of `StatChanges` to apply.
+pub mod setstat {
+    pub const MODE: u32 = 1;
+    pub const UID: u32 = 2;
+    pub const GID: u32 = 4;
+    pub const SIZE: u32 = 8;
+    pub const MTIME: u32 = 16;
+    pub const ALL: u32 = 31;
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StatChanges {
+    pub mask: u32,
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
+    pub size: u64,
+    pub mtime: u64,
+}
+
+const _: () = assert!(core::mem::size_of::<StatChanges>() == 32);
 
 pub mod kind {
     pub const FILE: u32 = 1;

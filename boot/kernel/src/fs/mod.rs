@@ -271,7 +271,7 @@ pub fn truncate(path: &Path, size: u64) -> Result<()> {
         path,
         &StatChanges {
             size: Some(size),
-            ..no_changes()
+            ..Default::default()
         },
     )
 }
@@ -293,24 +293,6 @@ pub fn rename(old_path: &Path, new_path: &Path) -> Result<()> {
     })
 }
 
-pub fn set_perms(path: &Path, perms: u16) -> Result<()> {
-    set_stat(
-        path,
-        &StatChanges {
-            perms: Some(Permissions::from_octal(perms)),
-            ..no_changes()
-        },
-    )
-}
-
-fn no_changes() -> StatChanges {
-    StatChanges {
-        perms: None,
-        size: None,
-        modified: None,
-        name: None,
-    }
-}
 
 pub fn absolute(path: &str) -> Result<Path> {
     if path.starts_with("/") {

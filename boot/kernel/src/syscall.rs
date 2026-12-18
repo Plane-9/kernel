@@ -1,14 +1,14 @@
 use core::time::Duration;
 
 use abi::{
-    CURRENT_OFFSET, DirEntry, NAME_MAX, Stat,
+    CURRENT_OFFSET, DirEntry, NAME_MAX, Stat, StatChanges as RawChanges,
     errno::*,
     kind, open_flags as of,
     rfork_flags::{RFFD, RFNS, RFPROC},
-    sysnum,
+    setstat, sysnum,
 };
 use alloc::{string::ToString, sync::Arc, vec::Vec};
-use fsp::{AttachSpec, FileSystemError, Metadata, NodeData, NodeKind};
+use fsp::{AttachSpec, FileSystemError, Metadata, NodeData, NodeKind, Permissions, StatChanges};
 use memory::space::{USER_BASE, USER_END};
 use vfs::{Node, Path};
 use x86_64::instructions::interrupts;
@@ -49,7 +49,7 @@ pub extern "C" fn dispatch(regs: &mut TrapFrame) {
         sysnum::SLEEP => sys_sleep(regs[0]),
         sysnum::DEFFSP => sys_deffsp(regs[0], regs[1]),
         sysnum::FSYNC => sys_fsync(regs[0]),
-        sysnum::CHMOD => sys_chmod(regs[0], regs[1], regs[2]),
+        sysnum::SETSTAT => sys_setstat(regs[0], regs[1], regs[2]),
         _ => Err(ENOSYS),
     };
     if task::killed() {
@@ -375,15 +375,31 @@ fn sys_remove(path_ptr: u64, path_len: u64) -> SysResult {
     Ok(0)
 }
 
-fn sys_chmod(path_ptr: u64, path_len: u64, mode: u64) -> SysResult {
-    if mode > 0o777 {
-        return Err(EINVAL);
+fn sys_setstat(path_ptr: u64, path_len: u64, changes_ptr: u64) -> SysResult {
+    if path_len > MAX_PATH {
+        return Err(ENAMETOOLONG);
     }
     let bytes = copy_user_bytes(path_ptr, path_len)?;
     let s = core::str::from_utf8(&bytes).map_err(|_| EINVAL)?;
     let path = fs::absolute(s).map_err(|_| ENOENT)?;
 
-    fs::set_perms(&path, mode as u16).map_err(errno)?;
+    let raw = copy_user_bytes(changes_ptr, size_of::<RawChanges>() as u64)?;
+    let u32_at = |at: usize| u32::from_le_bytes(raw[at..at + 4].try_into().unwrap());
+    let u64_at = |at: usize| u64::from_le_bytes(raw[at..at + 8].try_into().unwrap());
+    let mask = u32_at(0);
+    if mask & !setstat::ALL != 0 || (mask & setstat::MODE != 0 && u32_at(4) > 0o777) {
+        return Err(EINVAL);
+    }
+    let field = |bit: u32| mask & bit != 0;
+    let changes = StatChanges {
+        perms: field(setstat::MODE).then(|| Permissions::from_octal(u32_at(4) as u16)),
+        uid: field(setstat::UID).then(|| u32_at(8)),
+        gid: field(setstat::GID).then(|| u32_at(12)),
+        size: field(setstat::SIZE).then(|| u64_at(16)),
+        modified: field(setstat::MTIME).then(|| u64_at(24)),
+        name: None,
+    };
+    fs::set_stat(&path, &changes).map_err(errno)?;
     Ok(0)
 }
 

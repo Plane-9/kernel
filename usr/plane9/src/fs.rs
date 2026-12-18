@@ -1,4 +1,5 @@
-use abi::{DirEntry as RawEntry, NAME_MAX, Stat, kind, open_flags as of};
+pub use abi::StatChanges;
+use abi::{DirEntry as RawEntry, NAME_MAX, Stat, kind, open_flags as of, setstat};
 use alloc::{string::String, vec::Vec};
 
 use crate::{
@@ -404,9 +405,46 @@ impl Metadata {
     }
 }
 
-pub fn set_permissions<P: AsRef<Path>>(path: P, perms: Permissions) -> Result<()> {
+/// Applies the fields of `changes` that its mask names.
+pub fn set_stat<P: AsRef<Path>>(path: P, changes: &StatChanges) -> Result<()> {
     let path = path::absolute(path)?;
-    raw::chmod(path.as_str(), perms.mode())
+    raw::setstat(path.as_str(), changes)
+}
+
+pub fn set_permissions<P: AsRef<Path>>(path: P, perms: Permissions) -> Result<()> {
+    set_stat(
+        path,
+        &StatChanges {
+            mask: setstat::MODE,
+            mode: perms.mode(),
+            ..Default::default()
+        },
+    )
+}
+
+/// Only sys may change the owner; the owner may also move a file into one of their groups.
+pub fn set_owner<P: AsRef<Path>>(path: P, uid: Option<u32>, gid: Option<u32>) -> Result<()> {
+    let mut changes = StatChanges::default();
+    if let Some(uid) = uid {
+        changes.mask |= setstat::UID;
+        changes.uid = uid;
+    }
+    if let Some(gid) = gid {
+        changes.mask |= setstat::GID;
+        changes.gid = gid;
+    }
+    set_stat(path, &changes)
+}
+
+pub fn set_modified<P: AsRef<Path>>(path: P, secs: u64) -> Result<()> {
+    set_stat(
+        path,
+        &StatChanges {
+            mask: setstat::MTIME,
+            mtime: secs,
+            ..Default::default()
+        },
+    )
 }
 
 pub fn metadata<P: AsRef<Path>>(path: P) -> Result<Metadata> {

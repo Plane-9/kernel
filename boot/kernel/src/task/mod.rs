@@ -97,12 +97,26 @@ fn schedule(state: State) {
     // Only here, never on preemption: a voluntary switch holds no locks. User tasks leave
     // their syscall first, so what it holds is dropped.
     if state != State::Dead && space().is_none() && killed() {
-        exit_with(KILLED);
+        exit_killed();
     }
 }
 
 pub fn killed() -> bool {
-    with(|s| s.current_task().killed)
+    with(|s| s.current_task().killed.is_some())
+}
+
+/// Exits with the code the task was killed with.
+pub fn exit_killed() -> ! {
+    exit_with(with(|s| s.current_task().killed).unwrap_or(KILLED))
+}
+
+/// For interrupts that came from user mode: user code holds no kernel locks, so a killed
+/// task can exit right there, even one that never makes a syscall.
+pub fn exit_if_killed() {
+    if killed() {
+        interrupts::enable();
+        exit_killed();
+    }
 }
 
 pub fn yield_now() {
@@ -196,6 +210,7 @@ extern "C" fn task_entry() -> ! {
 
 fn insert_task(
     name: &str,
+    process: Option<u64>,
     res: Resources,
     space: Option<Arc<AddressSpace>>,
     entry: Option<Box<dyn FnOnce() + Send>>,
@@ -209,12 +224,16 @@ fn insert_task(
         space,
         res,
     };
-    let task = Box::try_new(Task::new(name, Some(current()), hw)).ok()?;
+    let mut task = Task::new(name, Some(current()), hw);
+    if let Some(process) = process {
+        task = task.joining(process);
+    }
+    let task = Box::try_new(task).ok()?;
     Some(with(|s| s.insert(task)))
 }
 
 fn spawn_task(name: &str, res: Resources, f: impl FnOnce() + Send + 'static) -> u64 {
-    insert_task(name, res, None, Some(Box::new(f)), new_stack()).expect("out of memory")
+    insert_task(name, None, res, None, Some(Box::new(f)), new_stack()).expect("out of memory")
 }
 
 pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> u64 {
@@ -237,6 +256,7 @@ pub fn spawn_user_with_fds(
 ) -> Option<u64> {
     insert_task(
         name,
+        None,
         resources().with_fds(fds),
         Some(space),
         None,
@@ -247,7 +267,30 @@ pub fn spawn_user_with_fds(
 pub fn fork_current(space: Arc<AddressSpace>, share: Share, frame: &TrapFrame) -> Option<u64> {
     let res = resources().fork(share);
     let name = info(current())?.name;
-    insert_task(&name, res, Some(space), None, new_user_stack(frame)?)
+    insert_task(&name, None, res, Some(space), None, new_user_stack(frame)?)
+}
+
+/// A new thread of the current process: it shares everything but its registers.
+pub fn spawn_thread(frame: &TrapFrame) -> Option<u64> {
+    let me = info(current())?;
+    insert_task(
+        &me.name,
+        Some(me.process),
+        resources(),
+        space(),
+        None,
+        new_user_stack(frame)?,
+    )
+}
+
+/// Ends the whole process: the other tasks exit with `code` too.
+pub fn exit_process(code: i32) -> ! {
+    kill_others(code);
+    exit_with(code)
+}
+
+pub fn kill_others(code: i32) {
+    with(|s| s.kill_others(s.current(), code));
 }
 
 // ---- exit and wait ----------------------------------------------------------

@@ -183,8 +183,9 @@ fn status_text(info: &TaskInfo) -> String {
     let parent = info.parent.map_or(String::from("-"), |p| p.to_string());
     let fds = task::fds_of(info.id).map_or(0, |fds| fds.lock().fds().count());
     format!(
-        "pid {}\nparent {}\nname {}\nstate {}\nfds {}\n",
+        "pid {}\nprocess {}\nparent {}\nname {}\nstate {}\nfds {}\n",
         info.id,
+        info.process,
         parent,
         info.name,
         state_name(info.state),

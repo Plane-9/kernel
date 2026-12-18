@@ -1,7 +1,7 @@
 #![no_std]
 
 pub mod sysnum {
-    /// EXIT(code)
+    /// EXIT(code, flags): ends the process, or with `exit_flags::THREAD` only the caller
     pub const EXIT: u64 = 0;
     /// WRITE(fd, buf, buf_len, offset)
     pub const WRITE: u64 = 1;
@@ -89,6 +89,10 @@ pub mod open_flags {
     pub const EXCL: u64 = 32;
 }
 
+pub mod exit_flags {
+    pub const THREAD: u64 = 1;
+}
+
 pub mod rfork_flags {
     /// Create a new process
     pub const RFPROC: u64 = 1;
@@ -98,7 +102,8 @@ pub mod rfork_flags {
     pub const RFNS: u64 = 4;
     /// Do not wait for the child
     pub const RFNOWAIT: u64 = 8;
-    /// Share the address space and the working directory, as threads do
+    /// Start a thread of this process instead: it shares everything, and cannot be
+    /// combined with RFFD or RFNS
     pub const RFMEM: u64 = 16;
 }
 

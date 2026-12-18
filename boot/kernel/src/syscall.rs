@@ -3,7 +3,7 @@ use core::time::Duration;
 use abi::{
     CURRENT_OFFSET, DirEntry, NAME_MAX, Stat, StatChanges as RawChanges,
     errno::*,
-    kind, open_flags as of,
+    exit_flags, kind, open_flags as of,
     rfork_flags::{RFFD, RFMEM, RFNS, RFPROC},
     setstat, sysnum,
 };
@@ -24,7 +24,7 @@ type SysResult = Result<u64, i64>;
 pub extern "C" fn dispatch(regs: &mut TrapFrame) {
     interrupts::enable();
     let res: SysResult = match regs.rax {
-        sysnum::EXIT => sys_exit(regs[0]),
+        sysnum::EXIT => sys_exit(regs[0], regs[1]),
         sysnum::WRITE => sys_write(regs[0], regs[1], regs[2], regs[3]),
         sysnum::READ => sys_read(regs[0], regs[1], regs[2], regs[3]),
         sysnum::OPEN => sys_open(regs[0], regs[1], regs[2]),
@@ -53,7 +53,7 @@ pub extern "C" fn dispatch(regs: &mut TrapFrame) {
         _ => Err(ENOSYS),
     };
     if task::killed() {
-        task::exit_with(task::KILLED);
+        task::exit_killed();
     }
     regs.rax = match res {
         Ok(v) => v,
@@ -61,8 +61,11 @@ pub extern "C" fn dispatch(regs: &mut TrapFrame) {
     };
 }
 
-fn sys_exit(code: u64) -> SysResult {
-    task::exit_with(code as i32);
+fn sys_exit(code: u64, flags: u64) -> SysResult {
+    if flags & exit_flags::THREAD != 0 {
+        task::exit_with(code as i32);
+    }
+    task::exit_process(code as i32);
 }
 
 fn sys_write(fd: u64, ptr: u64, len: u64, offset: u64) -> SysResult {
@@ -275,6 +278,8 @@ fn sys_exec(
         stack_pointer,
     } = prepared;
     let new_space = Arc::try_new(space).map_err(|_| ENOMEM)?;
+    // As on Linux, the new program starts alone in its process.
+    task::kill_others(task::KILLED);
     let old_space = task::replace_current_space(new_space).map_err(|new_space| {
         drop(new_space);
         EINVAL
@@ -531,21 +536,19 @@ fn sys_rfork(flags: u64, stack: u64, frame: &TrapFrame) -> SysResult {
     let space = task::space().ok_or(EINVAL)?;
     let mut child = *frame;
     child.rax = 0;
-    let shared = flags & RFMEM != 0;
-    let child_space = if shared {
-        // The child cannot share the parent's stack, so it gets its own.
-        if stack % 16 != 0 || stack < USER_BASE || stack > USER_END {
+    if flags & RFMEM != 0 {
+        // A thread shares everything, but cannot share the parent's stack.
+        if flags & (RFFD | RFNS) != 0 || stack % 16 != 0 || stack < USER_BASE || stack > USER_END {
             return Err(EINVAL);
         }
         child.rsp = stack;
-        space
-    } else {
-        Arc::try_new(space.try_clone().ok_or(ENOMEM)?).map_err(|_| ENOMEM)?
-    };
+        return task::spawn_thread(&child).ok_or(ENOMEM);
+    }
+    let child_space = Arc::try_new(space.try_clone().ok_or(ENOMEM)?).map_err(|_| ENOMEM)?;
     let share = task::Share {
         fds: flags & RFFD == 0,
         ns: flags & RFNS == 0,
-        cwd: shared,
+        cwd: false,
     };
     task::fork_current(child_space, share, &child).ok_or(ENOMEM)
 }

@@ -3,7 +3,7 @@
 //! 8253/8254 Programmable Interval Timer.
 
 use x86_64::instructions::port::Port;
-use x86_64::structures::idt::InterruptStackFrame;
+use x86_64::{PrivilegeLevel, structures::idt::InterruptStackFrame};
 
 use crate::{
     arch::interrupts::{self, Irq},
@@ -53,10 +53,13 @@ pub fn init() {
     });
 }
 
-pub(crate) extern "x86-interrupt" fn handler(_stack_frame: InterruptStackFrame) {
+pub(crate) extern "x86-interrupt" fn handler(stack_frame: InterruptStackFrame) {
     time::tick();
     task::wake_expired();
 
     interrupts::end_of_interrupt(Irq::Timer);
     task::preempt();
+    if stack_frame.code_segment.rpl() == PrivilegeLevel::Ring3 {
+        task::exit_if_killed();
+    }
 }

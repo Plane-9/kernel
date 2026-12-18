@@ -21,7 +21,7 @@ pub fn sleep_until(deadline: u64) {
     let enabled = interrupts::are_enabled();
     interrupts::disable();
     // Loops because a task can be woken early by a stale entry or another queue.
-    while time::ticks() < deadline {
+    while time::ticks() < deadline && !super::killed() {
         SLEEPERS.lock().add(deadline, super::current());
         super::block();
     }

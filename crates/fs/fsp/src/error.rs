@@ -25,6 +25,8 @@ pub enum FileSystemError {
     BrokenPipe,
     CrossFsp,
     OutOfBounds,
+    /// The task was killed while it waited.
+    Interrupted,
 }
 
 impl core::fmt::Display for FileSystemError {
@@ -52,6 +54,7 @@ impl core::fmt::Display for FileSystemError {
             FileSystemError::BrokenPipe => "broken pipe",
             FileSystemError::CrossFsp => "cross-fsp link",
             FileSystemError::OutOfBounds => "out of bounds",
+            FileSystemError::Interrupted => "interrupted",
         })
     }
 }

@@ -30,7 +30,7 @@ pub fn spawn_service() {
     task::spawn("input", || {
         loop {
             let decoded = KEYBOARD_WAIT.wait_until(|| KEYBOARD_HANDLER.lock().next_key());
-            if let Ok(key) = decoded {
+            if let Ok(Ok(key)) = decoded {
                 deliver(key);
             }
         }

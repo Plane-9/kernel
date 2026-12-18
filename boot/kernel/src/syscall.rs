@@ -52,6 +52,9 @@ pub extern "C" fn dispatch(regs: &mut TrapFrame) {
         sysnum::CHMOD => sys_chmod(regs[0], regs[1], regs[2]),
         _ => Err(ENOSYS),
     };
+    if task::killed() {
+        task::exit_with(task::KILLED);
+    }
     regs.rax = match res {
         Ok(v) => v,
         Err(e) => (-e) as u64,
@@ -113,6 +116,7 @@ fn errno(err: FileSystemError) -> i64 {
         InvalidPath | InvalidArgument | InvalidData => EINVAL,
         BrokenPipe => EPIPE,
         CrossFsp => EXDEV,
+        Interrupted => EINTR,
         _ => EIO,
     }
 }

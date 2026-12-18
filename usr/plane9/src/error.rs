@@ -8,6 +8,7 @@ impl core::fmt::Display for Error {
         match self.0 {
             errno::EPERM => write!(f, "Operation not permitted")?,
             errno::ENOENT => write!(f, "No such file or directory")?,
+            errno::EINTR => write!(f, "Interrupted system call")?,
             errno::EIO => write!(f, "I/O error")?,
             errno::E2BIG => write!(f, "Argument list too long")?,
             errno::ENOEXEC => write!(f, "Exec format error")?,
@@ -40,6 +41,7 @@ pub type Result<T> = core::result::Result<T, Error>;
 impl Error {
     pub const EPERM: Error = Error(errno::EPERM);
     pub const ENOENT: Error = Error(errno::ENOENT);
+    pub const EINTR: Error = Error(errno::EINTR);
     pub const EIO: Error = Error(errno::EIO);
     pub const E2BIG: Error = Error(errno::E2BIG);
     pub const ENOEXEC: Error = Error(errno::ENOEXEC);

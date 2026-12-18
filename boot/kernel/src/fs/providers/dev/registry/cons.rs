@@ -46,6 +46,7 @@ impl Cons {
                     }
                 }
                 Ok(Key::Control('d')) if line.is_empty() => return None,
+                Err(_) => return None,
                 // Only reaches here with no job in front: drops the line, as shells do.
                 Ok(Key::Control('c')) => {
                     cons::write_terminal(format_args!("^C\n"));

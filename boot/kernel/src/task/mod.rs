@@ -9,7 +9,7 @@ use crate::{
     task::switch::switch,
 };
 use alloc::{boxed::Box, collections::VecDeque, sync::Arc, vec::Vec};
-use fsp::Credentials;
+use fsp::{Credentials, FileSystemError};
 use memory::{self, space::AddressSpace};
 use sched::{IDLE, Switch, Task};
 use spin::Mutex;
@@ -94,13 +94,14 @@ fn schedule(state: State) {
             None => assert!(state == State::Ready, "nothing to run"),
         }
     });
-    // Only here, never on preemption: a voluntary switch holds no locks.
-    if state != State::Dead && killed() {
+    // Only here, never on preemption: a voluntary switch holds no locks. User tasks leave
+    // their syscall first, so what it holds is dropped.
+    if state != State::Dead && space().is_none() && killed() {
         exit_with(KILLED);
     }
 }
 
-fn killed() -> bool {
+pub fn killed() -> bool {
     with(|s| s.current_task().killed)
 }
 
@@ -305,7 +306,7 @@ fn try_wait(id: u64) -> Option<Option<i32>> {
 
 /// Blocks until the child `id` exits and returns its code.
 pub fn wait(id: u64) -> Option<i32> {
-    EXITED.wait_until(|| try_wait(id))
+    EXITED.wait_until(|| try_wait(id)).ok().flatten()
 }
 
 pub fn idle_until_exit(pid: u64) -> Option<i32> {
@@ -432,6 +433,15 @@ fn detach_current_space() -> Option<Arc<AddressSpace>> {
     })
 }
 
+#[derive(Debug)]
+pub struct Killed;
+
+impl From<Killed> for FileSystemError {
+    fn from(_: Killed) -> Self {
+        FileSystemError::Interrupted
+    }
+}
+
 pub struct WaitQueue {
     waiters: spin::Mutex<VecDeque<u64>>,
 }
@@ -443,13 +453,17 @@ impl WaitQueue {
         }
     }
 
-    /// Blocks until `poll` returns Some; interrupts stay off between checking and blocking.
-    pub fn wait_until<T>(&self, mut poll: impl FnMut() -> Option<T>) -> T {
+    /// Blocks until `poll` returns Some, or the task is killed; interrupts stay off between
+    /// checking and blocking.
+    pub fn wait_until<T>(&self, mut poll: impl FnMut() -> Option<T>) -> Result<T, Killed> {
         let enabled = interrupts::are_enabled();
         interrupts::disable();
         let value = loop {
             if let Some(value) = poll() {
-                break value;
+                break Ok(value);
+            }
+            if killed() {
+                break Err(Killed);
             }
             self.waiters.lock().push_back(current());
             block();

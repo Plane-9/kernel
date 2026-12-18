@@ -161,7 +161,7 @@ impl From<Malformed> for FileSystemError {
 
 type Decoded<T> = Result<T, Malformed>;
 
-const ERRORS: [FileSystemError; 22] = {
+const ERRORS: [FileSystemError; 23] = {
     use FileSystemError::*;
     [
         NotFound,
@@ -186,6 +186,7 @@ const ERRORS: [FileSystemError; 22] = {
         BrokenPipe,
         CrossFsp,
         OutOfBounds,
+        Interrupted,
     ]
 };
 

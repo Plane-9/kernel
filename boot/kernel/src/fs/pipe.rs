@@ -59,7 +59,7 @@ impl End {
                 *dst = src;
             }
             Some(n)
-        });
+        })?;
         pipe.writable.wake_all();
         Ok(n)
     }
@@ -83,7 +83,7 @@ impl End {
             }
             data.extend(&buf[..n]);
             Some(Ok(n))
-        });
+        })?;
         pipe.readable.wake_all();
         written
     }

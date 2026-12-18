@@ -348,7 +348,7 @@ fn sys_create(path_ptr: u64, path_len: u64, args_ptr: u64, args_len: u64) -> Sys
         // &"hard" => {}
         &"att" => {
             let provider = args.get(1).ok_or(EINVAL)?.to_string();
-            let args = args.get(2).ok_or(EINVAL)?.to_string();
+            let args = args.get(2).unwrap_or(&"").to_string();
 
             fs::create(
                 &path,

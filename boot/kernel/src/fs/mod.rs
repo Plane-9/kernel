@@ -4,8 +4,8 @@
 
 mod file;
 mod pipe;
-mod server;
 pub mod providers;
+mod server;
 
 pub use file::*;
 
@@ -292,7 +292,6 @@ pub fn rename(old_path: &Path, new_path: &Path) -> Result<()> {
         vfs.rename(old_parent, old_name, new_parent, new_name)
     })
 }
-
 
 pub fn absolute(path: &str) -> Result<Path> {
     if path.starts_with("/") {

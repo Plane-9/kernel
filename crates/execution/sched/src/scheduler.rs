@@ -26,12 +26,14 @@ pub enum KillError {
     Protected,
 }
 
+/// A process is its tasks: they share one id, the id of the task that started it.
 pub struct Task<D> {
     pub state: State,
     pub parent: Option<Id>,
+    process: Option<Id>,
     pub name: String,
-    /// Set by `kill`; the task exits at its next voluntary switch.
-    pub killed: bool,
+    /// The code to exit with, set by `kill`; the task exits at its next chance.
+    pub killed: Option<i32>,
     pub data: D,
 }
 
@@ -40,16 +42,28 @@ impl<D> Task<D> {
         Self {
             state: State::Ready,
             parent,
+            process: None,
             name: String::from(name),
-            killed: false,
+            killed: None,
             data,
         }
+    }
+
+    /// Makes the task a thread of `process` instead of the start of a new one.
+    pub fn joining(mut self, process: Id) -> Self {
+        self.process = Some(process);
+        self
+    }
+
+    pub fn process(&self) -> Id {
+        self.process.unwrap_or(IDLE)
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct TaskInfo {
     pub id: Id,
+    pub process: Id,
     pub parent: Option<Id>,
     pub name: String,
     pub state: State,
@@ -74,7 +88,7 @@ pub struct Scheduler<D> {
 
 impl<D> Scheduler<D> {
     pub fn new(boot: D, slice: Duration, now: Duration) -> Self {
-        let mut task = Task::new("kernel", None, boot);
+        let mut task = Task::new("kernel", None, boot).joining(IDLE);
         task.state = State::Running;
         let mut tasks = BTreeMap::new();
         tasks.insert(IDLE, Box::new(task));
@@ -112,15 +126,17 @@ impl<D> Scheduler<D> {
         let t = self.tasks.get(&id)?;
         Some(TaskInfo {
             id,
+            process: t.process(),
             parent: t.parent,
             name: t.name.clone(),
             state: t.state,
         })
     }
 
-    pub fn insert(&mut self, task: Box<Task<D>>) -> Id {
+    pub fn insert(&mut self, mut task: Box<Task<D>>) -> Id {
         let id = self.next_id;
         self.next_id += 1;
+        task.process.get_or_insert(id);
         self.tasks.insert(id, task);
         self.ready.push_back(id);
         // `wake` runs in IRQs and must never allocate.
@@ -164,21 +180,38 @@ impl<D> Scheduler<D> {
         }
     }
 
-    /// Flags `id` and wakes it if blocked. Returns whether `id` is the current task.
+    /// Flags every task of `id`'s process and wakes the blocked ones.
+    /// Returns whether the current task is one of them.
     pub fn kill(&mut self, id: Id) -> Result<bool, KillError> {
-        if id == IDLE {
+        let task = self.tasks.get(&id).ok_or(KillError::NotFound)?;
+        if task.process() == IDLE {
             return Err(KillError::Protected);
         }
-        let task = self.tasks.get_mut(&id).ok_or(KillError::NotFound)?;
         if task.state == State::Dead {
             return Err(KillError::NotFound);
         }
-        task.killed = true;
-        if task.state == State::Blocked {
-            task.state = State::Ready;
-            self.ready.push_back(id);
+        self.flag(task.process(), None, KILLED);
+        Ok(self.current_task().killed.is_some())
+    }
+
+    /// Flags the other tasks of `id`'s process to exit with `code`, as when the process exits.
+    pub fn kill_others(&mut self, id: Id, code: i32) {
+        if let Some(task) = self.tasks.get(&id) {
+            self.flag(task.process(), Some(id), code);
         }
-        Ok(self.current == id)
+    }
+
+    fn flag(&mut self, process: Id, spare: Option<Id>, code: i32) {
+        for (&id, task) in self.tasks.iter_mut() {
+            if task.process() != process || Some(id) == spare || task.state == State::Dead {
+                continue;
+            }
+            task.killed.get_or_insert(code);
+            if task.state == State::Blocked {
+                task.state = State::Ready;
+                self.ready.push_back(id);
+            }
+        }
     }
 
     /// Takes dead tasks out
@@ -285,8 +318,28 @@ mod tests {
         s.switch_from(State::Ready, ms(0));
         s.switch_from(State::Blocked, ms(1));
         assert_eq!(s.kill(a), Ok(false));
-        assert!(s.get(a).unwrap().killed);
+        assert!(s.get(a).unwrap().killed.is_some());
         assert_eq!(s.kill(IDLE), Err(KillError::Protected));
+    }
+
+    #[test]
+    fn killing_a_task_kills_its_process() {
+        let mut s = new_scheduler();
+        let a = spawn(&mut s, "a");
+        let thread = s.insert(Box::new(Task::new("t", Some(a), ()).joining(a)));
+        let other = spawn(&mut s, "other");
+        assert_eq!(s.info(thread).unwrap().process, a);
+
+        assert_eq!(s.kill(thread), Ok(false));
+        assert_eq!(s.get(a).unwrap().killed, Some(KILLED));
+        assert_eq!(s.get(other).unwrap().killed, None);
+
+        s.kill_others(other, 3);
+        assert_eq!(s.get(other).unwrap().killed, None);
+        let sibling = s.insert(Box::new(Task::new("s", Some(other), ()).joining(other)));
+        s.kill_others(other, 3);
+        assert_eq!(s.get(sibling).unwrap().killed, Some(3));
+        assert_eq!(s.get(other).unwrap().killed, None);
     }
 
     #[test]

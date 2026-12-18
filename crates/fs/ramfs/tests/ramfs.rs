@@ -19,12 +19,7 @@ fn ramfs() -> (RamFsProvider, NodeId) {
 }
 
 fn changes() -> StatChanges {
-    StatChanges {
-        perms: None,
-        size: None,
-        modified: None,
-        name: None,
-    }
+    StatChanges::default()
 }
 
 fn read_all(fs: &RamFsProvider, node: NodeId) -> Vec<u8> {

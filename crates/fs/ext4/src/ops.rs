@@ -25,9 +25,11 @@ pub enum NewNode<'a> {
     Symlink(&'a [u8]),
 }
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Attr {
     pub perm: Option<u16>,
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
     pub mtime: Option<u64>,
     pub size: Option<u64>,
 }
@@ -371,6 +373,10 @@ impl Ext4 {
             }
             if let Some(perm) = attr.perm {
                 inode.set_mode((inode.mode() & 0xF000) | (perm & 0o7777));
+            }
+            if attr.uid.is_some() || attr.gid.is_some() {
+                let uid = attr.uid.unwrap_or(inode.uid());
+                inode.set_owner(uid, attr.gid.unwrap_or(inode.gid()));
             }
             inode.touch(self.now(), attr.size.is_some());
             if let Some(mtime) = attr.mtime {

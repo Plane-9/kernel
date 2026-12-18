@@ -506,10 +506,18 @@ impl Writer {
         let mask = changes.perms.is_some() as u8
             | (changes.size.is_some() as u8) << 1
             | (changes.modified.is_some() as u8) << 2
-            | (changes.name.is_some() as u8) << 3;
+            | (changes.name.is_some() as u8) << 3
+            | (changes.uid.is_some() as u8) << 4
+            | (changes.gid.is_some() as u8) << 5;
         self.u8(mask);
         if let Some(perms) = changes.perms {
             self.u16(perms.to_bits());
+        }
+        if let Some(uid) = changes.uid {
+            self.u32(uid);
+        }
+        if let Some(gid) = changes.gid {
+            self.u32(gid);
         }
         if let Some(size) = changes.size {
             self.u64(size);
@@ -618,7 +626,7 @@ impl<'a> Reader<'a> {
 
     fn changes(&mut self) -> Decoded<StatChanges> {
         let mask = self.u8()?;
-        if mask > 0b1111 {
+        if mask > 0b11_1111 {
             return Err(Malformed);
         }
         let has = |bit: u8| mask & bit != 0;
@@ -628,6 +636,8 @@ impl<'a> Reader<'a> {
             } else {
                 None
             },
+            uid: if has(16) { Some(self.u32()?) } else { None },
+            gid: if has(32) { Some(self.u32()?) } else { None },
             size: if has(2) { Some(self.u64()?) } else { None },
             modified: if has(4) { Some(self.u64()?) } else { None },
             name: if has(8) { Some(self.str()?) } else { None },
@@ -689,6 +699,7 @@ mod tests {
             node: NodeId(2),
             changes: StatChanges {
                 size: Some(0),
+                gid: Some(10),
                 name: Some("n".to_string()),
                 ..Default::default()
             },

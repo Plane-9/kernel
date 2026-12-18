@@ -276,10 +276,12 @@ impl<S: DeviceSource> FileSystemProvider for Ext4Fs<S> {
         let inode = self.open(node)?;
         let attr = Attr {
             perm: changes.perms.map(|p| p.to_bits()),
+            uid: changes.uid,
+            gid: changes.gid,
             mtime: changes.modified,
             size: changes.size,
         };
-        if attr.perm.is_some() || attr.mtime.is_some() || attr.size.is_some() {
+        if attr != Attr::default() {
             self.fs.set_attr(inode.ino, &attr)?;
         }
 

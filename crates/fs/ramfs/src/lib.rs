@@ -342,6 +342,12 @@ impl RamFs {
         if let Some(perms) = changes.perms {
             node.perms = perms;
         }
+        if let Some(uid) = changes.uid {
+            node.owner.uid = uid;
+        }
+        if let Some(gid) = changes.gid {
+            node.owner.gid = gid;
+        }
         if let Some(modified) = changes.modified {
             node.modified = Some(modified);
         }

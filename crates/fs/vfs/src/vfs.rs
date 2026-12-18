@@ -730,7 +730,8 @@ impl Vfs {
         }
     }
 
-    /// Modes only change by their owner; renames go through `rename`, which checks the parents.
+    /// Modes only change by their owner, owners only by sys, and groups also by the owner
+    /// into a group they are in. Renames go through `rename`, which checks the parents.
     pub fn check_change(
         &self,
         cred: Option<&Credentials>,
@@ -743,7 +744,12 @@ impl Vfs {
         let meta = self.stat(node)?;
         let owner = meta.owner.uid == cred.uid;
         let writable = cred.may(&meta, Credentials::WRITE);
+        let sys = cred.uid == Credentials::SYS;
         let allowed = (changes.perms.is_none() || owner)
+            && (changes.uid.is_none() || sys)
+            && changes
+                .gid
+                .is_none_or(|gid| sys || (owner && cred.in_group(gid)))
             && changes.name.is_none()
             && (changes.size.is_none() || writable)
             && (changes.modified.is_none() || owner || writable);
@@ -1185,6 +1191,28 @@ mod tests {
         };
         assert_eq!(vfs.check_change(Some(&member), f, &chmod), denied);
         assert!(vfs.check_change(Some(&sys), f, &chmod).is_ok());
+
+        let chown = |uid, gid| StatChanges {
+            uid,
+            gid,
+            ..Default::default()
+        };
+        assert_eq!(
+            vfs.check_change(Some(&member), f, &chown(Some(5), None)),
+            denied
+        );
+        assert!(
+            vfs.check_change(Some(&sys), f, &chown(Some(5), Some(5)))
+                .is_ok()
+        );
+        assert!(
+            vfs.check_change(Some(&sys), f, &chown(None, Some(0)))
+                .is_ok()
+        );
+        assert_eq!(
+            vfs.check_change(Some(&sys), f, &chown(None, Some(7))),
+            Ok(())
+        );
     }
 
     struct Served;

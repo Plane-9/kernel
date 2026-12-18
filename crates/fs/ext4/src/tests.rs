@@ -342,17 +342,20 @@ fn truncates_and_grows() {
             fs.truncate(ino(&fs, "/dir"), 0).unwrap_err(),
             Ext4Error::IsADirectory
         );
+        let gid = fs.read_inode(big).unwrap().gid();
         fs.set_attr(
             big,
             &Attr {
                 perm: Some(0o600),
+                uid: Some(70000),
                 mtime: Some(1234),
-                size: None,
+                ..Attr::default()
             },
         )
         .unwrap();
         let inode = fs.read_inode(big).unwrap();
         assert_eq!((inode.mode() & 0o777, inode.mtime()), (0o600, 1234));
+        assert_eq!((inode.uid(), inode.gid()), (70000, gid));
 
         fs.unmount().unwrap();
         img.save(&disk);

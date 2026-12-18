@@ -173,6 +173,7 @@ impl Credentials {
     pub const READ: u8 = 0b100;
     pub const WRITE: u8 = 0b010;
     pub const EXEC: u8 = 0b001;
+    pub const SYS: u32 = 0;
 
     pub fn owner(&self) -> Owner {
         Owner {
@@ -181,11 +182,15 @@ impl Credentials {
         }
     }
 
+    pub fn in_group(&self, gid: u32) -> bool {
+        self.gid == gid || self.groups.contains(&gid)
+    }
+
     /// No bypass, as in Plan 9: sys is held back by modes like anyone else.
     pub fn may(&self, meta: &Metadata, want: u8) -> bool {
         let bits = if meta.owner.uid == self.uid {
             meta.perms.owner
-        } else if meta.owner.gid == self.gid || self.groups.contains(&meta.owner.gid) {
+        } else if self.in_group(meta.owner.gid) {
             meta.perms.group
         } else {
             meta.perms.other
@@ -232,6 +237,8 @@ impl Metadata {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatChanges {
     pub perms: Option<Permissions>,
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
     pub size: Option<u64>,
     pub modified: Option<u64>,
     pub name: Option<String>,
@@ -241,6 +248,8 @@ impl Default for StatChanges {
     fn default() -> Self {
         Self {
             perms: None,
+            uid: None,
+            gid: None,
             size: None,
             modified: None,
             name: None,

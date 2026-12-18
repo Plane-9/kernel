@@ -12,8 +12,8 @@ use alloc::{
 };
 
 use fsp::{
-    AttachSpec, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData, NodeId,
-    NodeKind, Permissions, Result, StatChanges,
+    AttachSpec, Attaching, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData,
+    NodeId, NodeKind, Permissions, Result, StatChanges,
 };
 
 pub struct RamFsProvider {
@@ -22,7 +22,7 @@ pub struct RamFsProvider {
 
 impl FileSystemProvider for RamFsProvider {
     /// `args` is not used: every attachment spec with a distinct `args` gets its own, empty tree.
-    fn attach(_args: &str) -> Result<Self> {
+    fn attach<A: Attaching>(_args: &str, _: A) -> Result<Self> {
         Ok(Self {
             inner: spin::Mutex::new(RamFs::new()),
         })

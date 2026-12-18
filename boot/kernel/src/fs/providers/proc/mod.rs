@@ -8,7 +8,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use fsp::{AttachSpec, NodeId, NodeKind};
+use fsp::{AttachSpec, Attaching, NodeId, NodeKind};
 use vfs::Path;
 
 use crate::{
@@ -295,7 +295,7 @@ fn change_dir(pid: u64, text: &str) -> Result<()> {
 pub struct ProcProvider;
 
 impl FileSystemProvider for ProcProvider {
-    fn attach(_args: &str) -> Result<Self>
+    fn attach<A: Attaching>(_args: &str, _: A) -> Result<Self>
     where
         Self: Sized,
     {

@@ -12,6 +12,7 @@ use std::{
 use block::BlockDevice;
 use fsp::{
     AttachSpec, FileSystemError, FileSystemProvider, NodeData, NodeKind, Permissions, StatChanges,
+    Unattached,
 };
 
 use crate::{Attr, DeviceSource, Ext4, Ext4Error, Ext4Fs, FileKind, NewNode, ROOT_INODE};
@@ -583,7 +584,7 @@ fn provider_round_trip() {
     let img = image("provider", MODERN, "32M");
     let disk = img.disk();
     *PROVIDER_DISK.lock().unwrap() = Some(disk.clone());
-    let p = Ext4Fs::<TestSource>::attach("").unwrap();
+    let p = Ext4Fs::<TestSource>::attach("", Unattached).unwrap();
     let root = p.root().unwrap();
 
     let file = p
@@ -645,7 +646,7 @@ fn provider_stores_attachments() {
     let img = image("attach", MODERN, "32M");
     let disk = img.disk();
     *PROVIDER_DISK.lock().unwrap() = Some(disk.clone());
-    let p = Ext4Fs::<TestSource>::attach("").unwrap();
+    let p = Ext4Fs::<TestSource>::attach("", Unattached).unwrap();
     let root = p.root().unwrap();
 
     let disk2 = AttachSpec {
@@ -685,7 +686,7 @@ fn provider_stores_attachments() {
     assert_eq!(kind("fast-link"), NodeKind::Symlink);
 
     // A second instance on the same disk shares the mount; the last detach unmounts it.
-    let q = Ext4Fs::<TestSource>::attach("").unwrap();
+    let q = Ext4Fs::<TestSource>::attach("", Unattached).unwrap();
     assert!(std::ptr::eq(p.fs(), q.fs()));
     assert!(needs_recovery(&disk));
     p.detach().unwrap();

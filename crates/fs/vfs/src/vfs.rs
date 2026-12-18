@@ -23,8 +23,8 @@ use alloc::{
 use crate::ns::{Namespace, NsSource, ProviderAttach};
 use crate::path::Path;
 use fsp::{
-    AttachSpec, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData, NodeId,
-    NodeKind, Permissions, Result, StatChanges,
+    AttachSpec, Attaching, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData,
+    NodeId, NodeKind, Permissions, Result, StatChanges,
 };
 
 /// Maximum number of attachments and symlinks a single resolution may follow.
@@ -126,12 +126,25 @@ impl Route {
 /// Size of each chunk `read_to_end` asks a provider for.
 const READ_CHUNK: usize = 512;
 
-/// Builds a provider instance from attachment arguments.
-pub type Constructor = fn(&str) -> Result<Arc<dyn FileSystemProvider>>;
+type Constructor = fn(&str, Attacher) -> Result<Arc<dyn FileSystemProvider>>;
 
-/// Adapts `P::attach` to the type-erased `Constructor` stored in the registry.
-fn construct<P: FileSystemProvider + 'static>(args: &str) -> Result<Arc<dyn FileSystemProvider>> {
-    Ok(Arc::new(P::attach(args)?))
+fn construct<P: FileSystemProvider + 'static>(
+    args: &str,
+    attaching: Attacher,
+) -> Result<Arc<dyn FileSystemProvider>> {
+    Ok(Arc::new(P::attach(args, attaching)?))
+}
+
+struct Attacher<'a> {
+    vfs: &'a mut Vfs,
+    ns: &'a Namespace,
+}
+
+impl Attaching for Attacher<'_> {
+    fn node(&mut self, path: &str) -> Result<(Arc<dyn FileSystemProvider>, NodeId)> {
+        let node = self.vfs.resolve_in(self.ns, path)?;
+        Ok((self.vfs.provider(node.instance)?, node.id))
+    }
 }
 
 /// First construction step: register providers, then pick the root.
@@ -148,12 +161,7 @@ impl VfsBuilder {
 
     /// Registers provider type `P` under `name`, the name attachments refer to.
     pub fn register<P: FileSystemProvider + 'static>(&mut self, name: &str) -> &mut Self {
-        self.register_constructor(name, construct::<P>)
-    }
-
-    /// Registers a custom constructor, for providers that need more than `P::attach`.
-    pub fn register_constructor(&mut self, name: &str, constructor: Constructor) -> &mut Self {
-        self.registry.insert(name.to_owned(), constructor);
+        self.registry.insert(name.to_owned(), construct::<P>);
         self
     }
 
@@ -164,6 +172,7 @@ impl VfsBuilder {
             instances: BTreeMap::new(),
             by_spec: BTreeMap::new(),
             mounts: BTreeMap::new(),
+            attaching: Vec::new(),
             next_instance_id: 0,
             // Placeholder, replaced right below once the root instance exists.
             root: Node {
@@ -172,7 +181,7 @@ impl VfsBuilder {
             },
         };
 
-        let instance = vfs.get_or_attach(&root)?;
+        let instance = vfs.get_or_attach(&Namespace::new(), &root)?;
         vfs.root = vfs.root_of(instance)?;
 
         Ok(vfs)
@@ -195,6 +204,7 @@ pub struct Vfs {
     by_spec: BTreeMap<AttachSpec, InstanceId>,
     /// Instances started for namespace provider mounts; released once the mount is gone.
     mounts: BTreeMap<InstanceId, Weak<ProviderAttach>>,
+    attaching: Vec<AttachSpec>,
     next_instance_id: u64,
     root: Node,
 }
@@ -307,7 +317,7 @@ impl Vfs {
                 _ => {}
             }
 
-            match self.lookup(route.candidates(), name, follow, redirects)? {
+            match self.lookup(ns, route.candidates(), name, follow, redirects)? {
                 Found::Nodes(found) => {
                     let candidates = self.expand(ns, &found)?;
                     route.levels.push(Level {
@@ -334,6 +344,7 @@ impl Vfs {
     /// Looks `name` up in every one of `dirs`. Fails with the first error if none has it.
     fn lookup(
         &mut self,
+        ns: &Namespace,
         dirs: &[Node],
         name: &str,
         follow: bool,
@@ -365,7 +376,7 @@ impl Vfs {
                 NodeData::Attachment(spec) => {
                     Self::count_redirect(redirects)?;
                     let attached = self
-                        .get_or_attach(&spec)
+                        .get_or_attach(ns, &spec)
                         .and_then(|instance| self.root_of(instance));
                     match attached {
                         Ok(root) => push_unique(&mut found, root),
@@ -402,7 +413,7 @@ impl Vfs {
 
         for source in ns.sources(&visible).unwrap_or(&own) {
             if *source != own[0] {
-                let node = self.source_node(source)?;
+                let node = self.source_node(ns, source)?;
                 push_unique(&mut nodes, node);
                 continue;
             }
@@ -412,7 +423,7 @@ impl Vfs {
                     None => push_unique(&mut nodes, lower),
                     Some(sources) => {
                         for source in sources {
-                            let node = self.source_node(source)?;
+                            let node = self.source_node(ns, source)?;
                             push_unique(&mut nodes, node);
                         }
                     }
@@ -424,14 +435,14 @@ impl Vfs {
     }
 
     /// The node behind a source, starting its provider if this is the first use.
-    fn source_node(&mut self, source: &NsSource) -> Result<Node> {
+    fn source_node(&mut self, ns: &Namespace, source: &NsSource) -> Result<Node> {
         match source {
             NsSource::Node(node) => Ok(*node),
             NsSource::Provider(mount) => {
                 let instance = match mount.instance.get() {
                     Some(&instance) => instance,
                     None => {
-                        let instance = self.instantiate(&mount.spec)?;
+                        let instance = self.instantiate(ns, &mount.spec)?;
                         self.mounts.insert(instance, Arc::downgrade(mount));
                         *mount.instance.call_once(|| instance)
                     }
@@ -456,13 +467,19 @@ impl Vfs {
     }
 
     /// Starts a new instance, without sharing it through `by_spec`.
-    fn instantiate(&mut self, spec: &AttachSpec) -> Result<InstanceId> {
-        let constructor = self
+    fn instantiate(&mut self, ns: &Namespace, spec: &AttachSpec) -> Result<InstanceId> {
+        let constructor = *self
             .registry
             .get(&spec.provider)
             .ok_or(FileSystemError::UnknownProvider)?;
         // TODO: trust policy, i.e. whether the attachment's provider may start `spec.provider`.
-        let provider = constructor(&spec.args)?;
+        if self.attaching.contains(spec) {
+            return Err(FileSystemError::TooManyRedirects);
+        }
+        self.attaching.push(spec.clone());
+        let provider = constructor(&spec.args, Attacher { vfs: self, ns });
+        self.attaching.pop();
+        let provider = provider?;
 
         let instance = InstanceId(self.next_instance_id);
         self.next_instance_id += 1;
@@ -500,11 +517,11 @@ impl Vfs {
     }
 
     /// The shared instance for an attachment's `spec`.
-    fn get_or_attach(&mut self, spec: &AttachSpec) -> Result<InstanceId> {
+    fn get_or_attach(&mut self, ns: &Namespace, spec: &AttachSpec) -> Result<InstanceId> {
         if let Some(&instance) = self.by_spec.get(spec) {
             return Ok(instance);
         }
-        let instance = self.instantiate(spec)?;
+        let instance = self.instantiate(ns, spec)?;
         self.by_spec.insert(spec.clone(), instance);
         Ok(instance)
     }
@@ -740,7 +757,7 @@ impl Vfs {
         if entry.kind == NodeKind::Attachment {
             let root = self.stat(node).and_then(|meta| match meta.kind {
                 NodeData::Attachment(spec) => {
-                    let instance = self.get_or_attach(&spec)?;
+                    let instance = self.get_or_attach(ns, &spec)?;
                     self.root_of(instance)
                 }
                 _ => Err(FileSystemError::Stale),
@@ -766,7 +783,7 @@ mod tests {
     struct Empty;
 
     impl FileSystemProvider for Empty {
-        fn attach(_: &str) -> Result<Self> {
+        fn attach<A: Attaching>(_: &str, _: A) -> Result<Self> {
             Ok(Empty)
         }
         fn root(&self) -> Result<NodeId> {
@@ -793,6 +810,103 @@ mod tests {
             DETACHED.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
+    }
+
+    struct Tree;
+
+    fn backed(args: &str) -> NodeData {
+        NodeData::Attachment(AttachSpec {
+            provider: "backed".into(),
+            args: args.into(),
+        })
+    }
+
+    impl FileSystemProvider for Tree {
+        fn attach<A: Attaching>(_: &str, _: A) -> Result<Self> {
+            Ok(Tree)
+        }
+        fn root(&self) -> Result<NodeId> {
+            Ok(NodeId(0))
+        }
+        fn walk(&self, _: NodeId, name: &str) -> Result<NodeId> {
+            match name {
+                "db" => Ok(NodeId(1)),
+                "keys" => Ok(NodeId(2)),
+                "loop" => Ok(NodeId(3)),
+                _ => Err(FileSystemError::NotFound),
+            }
+        }
+        fn stat(&self, node: NodeId) -> Result<Metadata> {
+            let kind = match node.0 {
+                0 => NodeData::Directory,
+                1 => NodeData::File { size: Some(0) },
+                2 => backed("/db"),
+                _ => backed("/loop/db"),
+            };
+            Ok(Metadata {
+                kind,
+                perms: Permissions::all(),
+                modified: None,
+                generation: 0,
+            })
+        }
+        fn read(&self, _: NodeId, _: u64, _: &mut [u8]) -> Result<usize> {
+            Ok(0)
+        }
+        fn read_dir(&self, _: NodeId, _: u64, _: &mut Vec<DirEntry>) -> Result<Option<u64>> {
+            Ok(None)
+        }
+    }
+
+    struct Backed;
+
+    impl FileSystemProvider for Backed {
+        fn attach<A: Attaching>(args: &str, mut attaching: A) -> Result<Self> {
+            let (provider, node) = attaching.node(args)?;
+            match provider.stat(node)?.kind {
+                NodeData::File { .. } => Ok(Backed),
+                _ => Err(FileSystemError::InvalidArgument),
+            }
+        }
+        fn root(&self) -> Result<NodeId> {
+            Ok(NodeId(0))
+        }
+        fn walk(&self, _: NodeId, _: &str) -> Result<NodeId> {
+            Err(FileSystemError::NotFound)
+        }
+        fn stat(&self, _: NodeId) -> Result<Metadata> {
+            Ok(Metadata {
+                kind: NodeData::Directory,
+                perms: Permissions::all(),
+                modified: None,
+                generation: 0,
+            })
+        }
+        fn read(&self, _: NodeId, _: u64, _: &mut [u8]) -> Result<usize> {
+            Err(FileSystemError::IsADirectory)
+        }
+        fn read_dir(&self, _: NodeId, _: u64, _: &mut Vec<DirEntry>) -> Result<Option<u64>> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn attach_reaches_files_but_not_itself() {
+        let mut builder = VfsBuilder::new();
+        builder.register::<Tree>("tree");
+        builder.register::<Backed>("backed");
+        let mut vfs = builder
+            .build(AttachSpec {
+                provider: "tree".into(),
+                args: String::new(),
+            })
+            .unwrap();
+
+        assert!(vfs.resolve("/keys").is_ok());
+        assert_eq!(
+            vfs.resolve("/loop").err(),
+            Some(FileSystemError::TooManyRedirects)
+        );
     }
 
     #[test]

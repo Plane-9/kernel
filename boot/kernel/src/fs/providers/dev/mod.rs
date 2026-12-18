@@ -11,7 +11,7 @@ use alloc::{
     sync::Arc,
     vec::Vec,
 };
-use fsp::{AttachSpec, NodeId, NodeKind};
+use fsp::{AttachSpec, Attaching, NodeId, NodeKind};
 use vfs::Path;
 
 use self::node::DevNode;
@@ -74,7 +74,7 @@ fn file(node: NodeId) -> Result<(Arc<dyn Device>, usize)> {
 pub struct DevProvider;
 
 impl FileSystemProvider for DevProvider {
-    fn attach(_args: &str) -> Result<Self>
+    fn attach<A: Attaching>(_args: &str, _: A) -> Result<Self>
     where
         Self: Sized,
     {

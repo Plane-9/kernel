@@ -1,4 +1,4 @@
-use alloc::{string::String, vec::Vec};
+use alloc::{string::String, sync::Arc, vec::Vec};
 
 use crate::{FileSystemError, Result};
 
@@ -221,12 +221,25 @@ pub struct DirEntry {
     pub kind: NodeKind,
 }
 
+pub trait Attaching {
+    /// Resolved in the attaching namespace; the provider is then used without the VFS.
+    fn node(&mut self, path: &str) -> Result<(Arc<dyn FileSystemProvider>, NodeId)>;
+}
+
+pub struct Unattached;
+
+impl Attaching for Unattached {
+    fn node(&mut self, _: &str) -> Result<(Arc<dyn FileSystemProvider>, NodeId)> {
+        Err(FileSystemError::NotFound)
+    }
+}
+
 pub trait FileSystemProvider: Send + Sync {
     /// Creates a new instance of the provider from the attachment arguments.
     ///
     /// This is an associated function (no `self`): there is no instance yet when the
     /// kernel needs to create one. `Self: Sized` keeps the trait usable as `dyn`.
-    fn attach(args: &str) -> Result<Self>
+    fn attach<A: Attaching>(args: &str, attaching: A) -> Result<Self>
     where
         Self: Sized;
 

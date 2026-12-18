@@ -8,9 +8,9 @@ use std::sync::Mutex;
 use plane9_fs::providers::ramfs::RamFsProvider;
 
 use plane9_fs::{
-    AttachSpec, DirEntry, FileSystemError, FileSystemProvider, Metadata, Namespace, NodeData,
-    NodeId, NodeKind, NsOrdering, NsSource, Path, Permissions, PermissionsBits, Result, RuleSource,
-    StatChanges, Vfs, VfsBuilder,
+    AttachSpec, Attaching, DirEntry, FileSystemError, FileSystemProvider, Metadata, Namespace,
+    NodeData, NodeId, NodeKind, NsOrdering, NsSource, Path, Permissions, PermissionsBits, Result,
+    RuleSource, StatChanges, Vfs, VfsBuilder,
 };
 
 // ---------------------------------------------------------------------------
@@ -119,7 +119,7 @@ fn kind_of(data: &TreeData) -> NodeKind {
 }
 
 impl FileSystemProvider for TreeFs {
-    fn attach(args: &str) -> Result<Self> {
+    fn attach<A: Attaching>(args: &str, _: A) -> Result<Self> {
         let entries = layout(args).ok_or(FileSystemError::NotFound)?;
         let mut nodes = vec![TreeData::Dir(BTreeMap::new())];
         for entry in entries {
@@ -228,7 +228,7 @@ impl FileSystemProvider for TreeFs {
 struct MinimalFs;
 
 impl FileSystemProvider for MinimalFs {
-    fn attach(_args: &str) -> Result<Self> {
+    fn attach<A: Attaching>(_args: &str, _: A) -> Result<Self> {
         Ok(MinimalFs)
     }
     fn root(&self) -> Result<NodeId> {
@@ -262,7 +262,7 @@ impl FileSystemProvider for MinimalFs {
 struct BrokenFs;
 
 impl FileSystemProvider for BrokenFs {
-    fn attach(_args: &str) -> Result<Self> {
+    fn attach<A: Attaching>(_args: &str, _: A) -> Result<Self> {
         Err(FileSystemError::IoError)
     }
     fn root(&self) -> Result<NodeId> {
@@ -335,17 +335,6 @@ fn build_propagates_root_constructor_error() {
         builder().build(spec("tree", "no-such-layout")).err(),
         Some(FileSystemError::NotFound)
     );
-}
-
-#[test]
-fn register_constructor_accepts_custom_function() {
-    fn always_child(_args: &str) -> Result<std::sync::Arc<dyn FileSystemProvider>> {
-        Ok(std::sync::Arc::new(TreeFs::attach("child")?))
-    }
-    let mut builder = VfsBuilder::new();
-    builder.register_constructor("custom", always_child);
-    let mut vfs = builder.build(spec("custom", "ignored")).unwrap();
-    assert_eq!(read_to_string(&mut vfs, "/inside"), "child-data");
 }
 
 // ---------------------------------------------------------------------------

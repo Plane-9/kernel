@@ -2,7 +2,7 @@
 
 use plane9_fs::{
     AttachSpec, FileSystemError, FileSystemProvider, NodeData, NodeId, NodeKind, Permissions,
-    StatChanges, Vfs, VfsBuilder, providers::ramfs::RamFsProvider,
+    StatChanges, Unattached, Vfs, VfsBuilder, providers::ramfs::RamFsProvider,
 };
 
 const FILE: NodeData = NodeData::File { size: None };
@@ -13,7 +13,7 @@ fn perms() -> Permissions {
 }
 
 fn ramfs() -> (RamFsProvider, NodeId) {
-    let fs = RamFsProvider::attach("").unwrap();
+    let fs = RamFsProvider::attach("", Unattached).unwrap();
     let root = fs.root().unwrap();
     (fs, root)
 }
@@ -419,8 +419,8 @@ fn invalid_renames() {
 
 #[test]
 fn separate_attachments_are_independent_trees() {
-    let a = RamFsProvider::attach("a").unwrap();
-    let b = RamFsProvider::attach("b").unwrap();
+    let a = RamFsProvider::attach("a", Unattached).unwrap();
+    let b = RamFsProvider::attach("b", Unattached).unwrap();
     a.create(a.root().unwrap(), "only-in-a", FILE, perms())
         .unwrap();
     assert_eq!(

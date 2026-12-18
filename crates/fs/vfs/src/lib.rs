@@ -12,4 +12,4 @@ mod vfs;
 
 pub use ns::{Namespace, NsOrdering, NsSource, Rule, RuleSource};
 pub use path::Path;
-pub use vfs::{Constructor, InstanceId, Located, MAX_REDIRECTS, Node, Vfs, VfsBuilder};
+pub use vfs::{InstanceId, Located, MAX_REDIRECTS, Node, Vfs, VfsBuilder};

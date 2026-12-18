@@ -9,8 +9,8 @@ use core::marker::PhantomData;
 
 use block::BlockDevice;
 use fsp::{
-    AttachSpec, DirEntry as FsDirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData,
-    NodeId, NodeKind, Permissions, Result, StatChanges,
+    AttachSpec, Attaching, DirEntry as FsDirEntry, FileSystemError, FileSystemProvider, Metadata,
+    NodeData, NodeId, NodeKind, Permissions, Result, StatChanges,
 };
 use spin::Mutex;
 
@@ -154,7 +154,7 @@ impl<S> Drop for Ext4Fs<S> {
 }
 
 impl<S: DeviceSource> FileSystemProvider for Ext4Fs<S> {
-    fn attach(args: &str) -> Result<Self> {
+    fn attach<A: Attaching>(args: &str, _: A) -> Result<Self> {
         Self::new(S::open(args)?)
     }
 

@@ -1,9 +1,10 @@
 use crate::{cons, print, println};
 use alloc::{collections::VecDeque, string::String, sync::Arc};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{
     fs::{
-        Result,
+        FileSystemError, Result,
         providers::dev::{Device, registry},
     },
     input::{Key, Keyboard},
@@ -11,16 +12,24 @@ use crate::{
 
 pub struct Cons {
     pending: spin::Mutex<VecDeque<u8>>,
+    echo: Arc<AtomicBool>,
+}
+
+/// `/dev/consctl`: `echo off` hides what is typed, as for passwords; `echo on` shows it again.
+pub struct ConsCtl {
+    echo: Arc<AtomicBool>,
 }
 
 impl Cons {
-    pub fn new() -> Self {
+    pub fn new(echo: Arc<AtomicBool>) -> Self {
         Self {
             pending: spin::Mutex::new(VecDeque::new()),
+            echo,
         }
     }
 
     fn read_line(&self) -> Option<String> {
+        let echo = self.echo.load(Ordering::Relaxed);
         let mut line = String::new();
         loop {
             match Keyboard::wait_for_key() {
@@ -30,7 +39,7 @@ impl Cons {
                     return Some(line);
                 }
                 Ok(Key::Backspace) => {
-                    if line.pop().is_some() {
+                    if line.pop().is_some() && echo {
                         cons::backspace();
                     }
                 }
@@ -42,7 +51,9 @@ impl Cons {
                 }
                 Ok(Key::Char(c)) => {
                     line.push(c);
-                    print!("{}", c);
+                    if echo {
+                        print!("{}", c);
+                    }
                 }
                 _ => {}
             }
@@ -74,8 +85,33 @@ impl Device for Cons {
     }
 }
 
+impl Device for ConsCtl {
+    fn read(&self, _file: usize, offset: u64, buf: &mut [u8]) -> Result<usize> {
+        let state: &[u8] = if self.echo.load(Ordering::Relaxed) {
+            b"echo on\n"
+        } else {
+            b"echo off\n"
+        };
+        let rest = state.get(offset as usize..).unwrap_or_default();
+        let n = rest.len().min(buf.len());
+        buf[..n].copy_from_slice(&rest[..n]);
+        Ok(n)
+    }
+
+    fn write(&self, _file: usize, _offset: u64, buf: &[u8]) -> Result<usize> {
+        let echo = match core::str::from_utf8(buf).map(str::trim) {
+            Ok("echo on") => true,
+            Ok("echo off") => false,
+            _ => return Err(FileSystemError::InvalidArgument),
+        };
+        self.echo.store(echo, Ordering::Relaxed);
+        Ok(buf.len())
+    }
+}
+
 pub fn register() -> Result<()> {
-    let cons = Arc::new(Cons::new());
-    registry::register("cons", cons)?;
+    let echo = Arc::new(AtomicBool::new(true));
+    registry::register("cons", Arc::new(Cons::new(echo.clone())))?;
+    registry::register("consctl", Arc::new(ConsCtl { echo }))?;
     Ok(())
 }

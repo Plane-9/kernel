@@ -11,8 +11,8 @@ use std::{
 
 use block::BlockDevice;
 use fsp::{
-    AttachSpec, FileSystemError, FileSystemProvider, NodeData, NodeKind, Permissions, StatChanges,
-    Unattached,
+    AttachSpec, FileSystemError, FileSystemProvider, NodeData, NodeKind, Owner, Permissions,
+    StatChanges, Unattached,
 };
 
 use crate::{Attr, DeviceSource, Ext4, Ext4Error, Ext4Fs, FileKind, NewNode, ROOT_INODE};
@@ -290,7 +290,9 @@ fn writes_files() {
         let fs = mount(&disk);
         let root = ROOT_INODE;
 
-        let f = fs.create(root, b"new.bin", NewNode::File, 0o644).unwrap();
+        let f = fs
+            .create(root, b"new.bin", NewNode::File, 0o644, Owner::default())
+            .unwrap();
         let data: Vec<u8> = (0..300_000u32).map(|i| (i * 7 + i / 251) as u8).collect();
         let mut done = 0;
         while done < data.len() {
@@ -365,8 +367,12 @@ fn builds_deep_extent_trees() {
         let disk = img.disk();
         let fs = mount(&disk);
         let bs = fs.superblock().block_size as usize;
-        let a = fs.create(ROOT_INODE, b"a", NewNode::File, 0o644).unwrap();
-        let b = fs.create(ROOT_INODE, b"b", NewNode::File, 0o644).unwrap();
+        let a = fs
+            .create(ROOT_INODE, b"a", NewNode::File, 0o644, Owner::default())
+            .unwrap();
+        let b = fs
+            .create(ROOT_INODE, b"b", NewNode::File, 0o644, Owner::default())
+            .unwrap();
 
         // Alternating single-block writes keep both files fragmented.
         let blocks = 1500;
@@ -410,15 +416,35 @@ fn creates_and_removes_nodes() {
         let fs = mount(&disk);
 
         let d = fs
-            .create(ROOT_INODE, b"newdir", NewNode::Directory, 0o755)
+            .create(
+                ROOT_INODE,
+                b"newdir",
+                NewNode::Directory,
+                0o755,
+                Owner::default(),
+            )
             .unwrap();
-        let f = fs.create(d, b"inner.txt", NewNode::File, 0o644).unwrap();
+        let f = fs
+            .create(d, b"inner.txt", NewNode::File, 0o644, Owner::default())
+            .unwrap();
         fs.write(f, 0, b"inside\n").unwrap();
-        fs.create(d, b"short", NewNode::Symlink(b"inner.txt"), 0o777)
-            .unwrap();
+        fs.create(
+            d,
+            b"short",
+            NewNode::Symlink(b"inner.txt"),
+            0o777,
+            Owner::default(),
+        )
+        .unwrap();
         let long = "x/".repeat(100) + "end";
-        fs.create(d, b"long", NewNode::Symlink(long.as_bytes()), 0o777)
-            .unwrap();
+        fs.create(
+            d,
+            b"long",
+            NewNode::Symlink(long.as_bytes()),
+            0o777,
+            Owner::default(),
+        )
+        .unwrap();
         assert_eq!(read_all(&fs, "/newdir/short"), b"inside\n");
         let link = fs
             .read_inode(
@@ -430,12 +456,12 @@ fn creates_and_removes_nodes() {
         assert_eq!(fs.read_link(&link).unwrap(), long.as_bytes());
 
         assert_eq!(
-            fs.create(d, b"inner.txt", NewNode::File, 0o644)
+            fs.create(d, b"inner.txt", NewNode::File, 0o644, Owner::default())
                 .unwrap_err(),
             Ext4Error::AlreadyExists
         );
         assert_eq!(
-            fs.create(ROOT_INODE, b"a/b", NewNode::File, 0o644)
+            fs.create(ROOT_INODE, b"a/b", NewNode::File, 0o644, Owner::default())
                 .unwrap_err(),
             Ext4Error::InvalidName
         );
@@ -450,8 +476,14 @@ fn creates_and_removes_nodes() {
         assert_eq!(hashed, name != "script", "{name}");
         for i in 0..300 {
             let name = format!("extra_with_a_longer_name_{i:04}");
-            fs.create(many, name.as_bytes(), NewNode::File, 0o644)
-                .unwrap();
+            fs.create(
+                many,
+                name.as_bytes(),
+                NewNode::File,
+                0o644,
+                Owner::default(),
+            )
+            .unwrap();
         }
         for i in (0..200).step_by(2) {
             fs.unlink(many, format!("entry_with_a_long_name_{i:03}").as_bytes())
@@ -508,15 +540,21 @@ fn journal_replays_after_a_crash() {
     let disk = img.disk();
     let fs = mount(&disk);
     let f = fs
-        .create(ROOT_INODE, b"kept", NewNode::File, 0o644)
+        .create(ROOT_INODE, b"kept", NewNode::File, 0o644, Owner::default())
         .unwrap();
     fs.write(f, 0, b"before the crash\n").unwrap();
 
     // Two more flushes let the next transaction commit, but never reach its place.
     let flushes = *disk.flushes.lock().unwrap();
     *disk.cut_after.lock().unwrap() = Some(flushes + 2);
-    fs.create(ROOT_INODE, b"committed", NewNode::Directory, 0o755)
-        .unwrap();
+    fs.create(
+        ROOT_INODE,
+        b"committed",
+        NewNode::Directory,
+        0o755,
+        Owner::default(),
+    )
+    .unwrap();
     drop(fs);
     *disk.cut_after.lock().unwrap() = None;
     img.save(&disk);
@@ -541,13 +579,19 @@ fn journal_drops_uncommitted_transactions() {
     let img = image("torn", SMALL, "8M");
     let disk = img.disk();
     let fs = mount(&disk);
-    fs.create(ROOT_INODE, b"kept", NewNode::File, 0o644)
+    fs.create(ROOT_INODE, b"kept", NewNode::File, 0o644, Owner::default())
         .unwrap();
 
     let flushes = *disk.flushes.lock().unwrap();
     *disk.cut_after.lock().unwrap() = Some(flushes + 1);
-    fs.create(ROOT_INODE, b"dropped", NewNode::File, 0o644)
-        .unwrap();
+    fs.create(
+        ROOT_INODE,
+        b"dropped",
+        NewNode::File,
+        0o644,
+        Owner::default(),
+    )
+    .unwrap();
     drop(fs);
     *disk.cut_after.lock().unwrap() = None;
     img.save(&disk);
@@ -593,6 +637,7 @@ fn provider_round_trip() {
             "notes.txt",
             NodeData::File { size: None },
             Permissions::read_write(),
+            Owner::default(),
         )
         .unwrap();
     assert_eq!(p.write(file, 0, b"some notes").unwrap(), 10);
@@ -612,9 +657,14 @@ fn provider_round_trip() {
         FileSystemError::NotFound
     );
 
+    let owner = Owner {
+        uid: 1000,
+        gid: 70000,
+    };
     let dir = p
-        .create(root, "sub", NodeData::Directory, Permissions::all())
+        .create(root, "sub", NodeData::Directory, Permissions::all(), owner)
         .unwrap();
+    assert_eq!(p.stat(dir).unwrap().owner, owner);
     p.rename(root, "renamed.txt", dir, "inside.txt").unwrap();
     let mut entries = Vec::new();
     p.read_dir(dir, 0, &mut entries).unwrap();
@@ -631,6 +681,7 @@ fn provider_round_trip() {
                 target: "sub".into(),
             },
             Permissions::all(),
+            Owner::default(),
         )
         .unwrap();
     assert!(matches!(p.stat(link).unwrap().kind, NodeData::Symlink { target } if target == "sub"));
@@ -664,6 +715,7 @@ fn provider_stores_attachments() {
                 name,
                 NodeData::Attachment(spec.clone()),
                 Permissions::all(),
+                Owner::default(),
             )
             .unwrap();
         assert_eq!(
@@ -675,7 +727,7 @@ fn provider_stores_attachments() {
         target: "//:ramfs".into(),
     };
     assert_eq!(
-        p.create(root, "fake", fake, Permissions::all())
+        p.create(root, "fake", fake, Permissions::all(), Owner::default())
             .unwrap_err(),
         FileSystemError::InvalidArgument
     );

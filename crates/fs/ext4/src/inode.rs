@@ -76,6 +76,21 @@ impl Inode {
         }
     }
 
+    pub fn uid(&self) -> u32 {
+        u16_at(&self.raw, 0x02) as u32 | (u16_at(&self.raw, 0x78) as u32) << 16
+    }
+
+    pub fn gid(&self) -> u32 {
+        u16_at(&self.raw, 0x18) as u32 | (u16_at(&self.raw, 0x7A) as u32) << 16
+    }
+
+    pub(crate) fn set_owner(&mut self, uid: u32, gid: u32) {
+        put_u16(&mut self.raw, 0x02, uid as u16);
+        put_u16(&mut self.raw, 0x78, (uid >> 16) as u16);
+        put_u16(&mut self.raw, 0x18, gid as u16);
+        put_u16(&mut self.raw, 0x7A, (gid >> 16) as u16);
+    }
+
     pub fn size(&self) -> u64 {
         u32_at(&self.raw, 0x04) as u64 | (u32_at(&self.raw, 0x6C) as u64) << 32
     }

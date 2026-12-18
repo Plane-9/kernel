@@ -156,10 +156,17 @@ impl Permissions {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct Owner {
+    pub uid: u32,
+    pub gid: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Metadata {
     pub kind: NodeData,
     pub perms: Permissions,
+    pub owner: Owner,
     pub modified: Option<u64>,
     pub generation: u64,
 }
@@ -275,6 +282,7 @@ pub trait FileSystemProvider: Send + Sync {
         _name: &str,
         _data: NodeData,
         _perms: Permissions,
+        _owner: Owner,
     ) -> Result<NodeId> {
         Err(FileSystemError::Unsupported)
     }

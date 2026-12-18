@@ -11,7 +11,7 @@ use alloc::{
     sync::Arc,
     vec::Vec,
 };
-use fsp::{AttachSpec, Attaching, NodeId, NodeKind};
+use fsp::{AttachSpec, Attaching, NodeId, NodeKind, Owner};
 use vfs::Path;
 
 use self::node::DevNode;
@@ -125,6 +125,7 @@ impl FileSystemProvider for DevProvider {
         Ok(Metadata {
             kind,
             perms,
+            owner: Owner::default(),
             modified: None,
             generation: 0,
         })

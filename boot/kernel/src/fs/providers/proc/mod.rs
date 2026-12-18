@@ -8,7 +8,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use fsp::{AttachSpec, Attaching, NodeId, NodeKind};
+use fsp::{AttachSpec, Attaching, NodeId, NodeKind, Owner};
 use vfs::Path;
 
 use crate::{
@@ -367,6 +367,7 @@ impl FileSystemProvider for ProcProvider {
         Ok(Metadata {
             kind,
             perms: Permissions::from_octal(perms),
+            owner: Owner::default(),
             modified: None,
             generation: 0,
         })

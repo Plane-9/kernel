@@ -10,7 +10,7 @@ use core::marker::PhantomData;
 use block::BlockDevice;
 use fsp::{
     AttachSpec, Attaching, DirEntry as FsDirEntry, FileSystemError, FileSystemProvider, Metadata,
-    NodeData, NodeId, NodeKind, Permissions, Result, StatChanges,
+    NodeData, NodeId, NodeKind, Owner, Permissions, Result, StatChanges,
 };
 use spin::Mutex;
 
@@ -184,6 +184,10 @@ impl<S: DeviceSource> FileSystemProvider for Ext4Fs<S> {
         Ok(Metadata {
             kind,
             perms: Permissions::from_octal(inode.mode() & 0o777),
+            owner: Owner {
+                uid: inode.uid(),
+                gid: inode.gid(),
+            },
             modified: Some(inode.mtime() as u64),
             generation: inode.version(),
         })
@@ -241,6 +245,7 @@ impl<S: DeviceSource> FileSystemProvider for Ext4Fs<S> {
         name: &str,
         data: NodeData,
         perms: Permissions,
+        owner: Owner,
     ) -> Result<NodeId> {
         let dir = self.open(parent)?;
         let spec = match &data {
@@ -258,7 +263,7 @@ impl<S: DeviceSource> FileSystemProvider for Ext4Fs<S> {
         };
         let ino = self
             .fs
-            .create(dir.ino, name.as_bytes(), node, perms.to_bits())?;
+            .create(dir.ino, name.as_bytes(), node, perms.to_bits(), owner)?;
         Ok(id(&self.child(&dir, ino)?))
     }
 

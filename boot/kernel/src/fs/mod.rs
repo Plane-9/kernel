@@ -10,8 +10,8 @@ pub use file::*;
 
 use alloc::{string::String, sync::Arc, vec::Vec};
 use fsp::{
-    AttachSpec, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData, Permissions,
-    Result, StatChanges,
+    AttachSpec, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData, Owner,
+    Permissions, Result, StatChanges,
 };
 use ramfs::RamFsProvider;
 use vfs::{Located, Namespace, Node, Path, Vfs, VfsBuilder};
@@ -227,7 +227,15 @@ pub fn attach(path: &Path, spec: AttachSpec) -> Result<Located> {
 
 /// Creates any kind of node with explicit permissions.
 pub fn create(path: &Path, data: NodeData, perms: u16) -> Result<Located> {
-    with_ns(|vfs, ns| vfs.create_at_in(ns, path, data, Permissions::from_octal(perms)))
+    with_ns(|vfs, ns| {
+        vfs.create_at_in(
+            ns,
+            path,
+            data,
+            Permissions::from_octal(perms),
+            Owner::default(),
+        )
+    })
 }
 
 /// Removes the file, empty directory, symlink or attachment at `path`

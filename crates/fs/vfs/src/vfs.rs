@@ -24,7 +24,7 @@ use crate::ns::{Namespace, NsSource, ProviderAttach};
 use crate::path::Path;
 use fsp::{
     AttachSpec, Attaching, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData,
-    NodeId, NodeKind, Permissions, Result, StatChanges,
+    NodeId, NodeKind, Owner, Permissions, Result, StatChanges,
 };
 
 /// Maximum number of attachments and symlinks a single resolution may follow.
@@ -573,10 +573,11 @@ impl Vfs {
         name: &str,
         data: NodeData,
         perms: Permissions,
+        owner: Owner,
     ) -> Result<Node> {
         let id = self
             .provider(parent.instance)?
-            .create(parent.id, name, data, perms)?;
+            .create(parent.id, name, data, perms, owner)?;
         Ok(Node {
             instance: parent.instance,
             id,
@@ -664,8 +665,9 @@ impl Vfs {
         path: &Path,
         data: NodeData,
         perms: Permissions,
+        owner: Owner,
     ) -> Result<Located> {
-        self.create_at_in(&Namespace::new(), path, data, perms)
+        self.create_at_in(&Namespace::new(), path, data, perms, owner)
     }
 
     /// Like `create_at`, through `ns`: a union creates in its first member,
@@ -676,6 +678,7 @@ impl Vfs {
         path: &Path,
         data: NodeData,
         perms: Permissions,
+        owner: Owner,
     ) -> Result<Located> {
         let (parent, name) = path.split().ok_or(FileSystemError::AlreadyExists)?;
         if let Ok(target) = self.locate_target_in(ns, path) {
@@ -687,7 +690,7 @@ impl Vfs {
             });
         }
         let parent = self.locate_in(ns, &parent)?;
-        let node = self.create(parent.node, name, data, perms)?;
+        let node = self.create(parent.node, name, data, perms, owner)?;
         Ok(Located {
             node,
             path: parent.path.join(name),
@@ -796,6 +799,7 @@ mod tests {
             Ok(Metadata {
                 kind: NodeData::Directory,
                 perms: Permissions::all(),
+                owner: Owner::default(),
                 modified: None,
                 generation: 0,
             })
@@ -846,6 +850,7 @@ mod tests {
             Ok(Metadata {
                 kind,
                 perms: Permissions::all(),
+                owner: Owner::default(),
                 modified: None,
                 generation: 0,
             })
@@ -878,6 +883,7 @@ mod tests {
             Ok(Metadata {
                 kind: NodeData::Directory,
                 perms: Permissions::all(),
+                owner: Owner::default(),
                 modified: None,
                 generation: 0,
             })

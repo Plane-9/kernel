@@ -5,7 +5,7 @@ use core::time::Duration;
 use alloc::{collections::BTreeMap, string::ToString, sync::Arc, vec::Vec};
 use fsp::{
     Attaching, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData, NodeId, NodeKind,
-    Permissions, Result,
+    Owner, Permissions, Result,
 };
 use keys::{ITERATIONS, Key, KeyDb, SALT_LEN};
 use spin::Mutex;
@@ -117,6 +117,7 @@ impl FileSystemProvider for KeysProvider {
         Ok(Metadata {
             kind,
             perms: Permissions::from_octal(perms),
+            owner: Owner::default(),
             modified: None,
             generation: 0,
         })

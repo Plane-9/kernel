@@ -1,4 +1,5 @@
 use alloc::{vec, vec::Vec};
+use fsp::Owner;
 
 use crate::{
     bytes::{put_u32, u32_at},
@@ -607,7 +608,14 @@ impl Ext4 {
     }
 
     /// Creates `name` in `parent`; returns the new inode number.
-    pub fn create(&self, parent: u32, name: &[u8], node: NewNode, perm: u16) -> Result<u32> {
+    pub fn create(
+        &self,
+        parent: u32,
+        name: &[u8],
+        node: NewNode,
+        perm: u16,
+        owner: Owner,
+    ) -> Result<u32> {
         check_name(name)?;
         if let NewNode::Symlink(target) = node
             && (target.is_empty()
@@ -630,6 +638,7 @@ impl Ext4 {
             let group = ((parent - 1) / self.sb.inodes_per_group) as u64;
             let ino = self.alloc_inode(tx, group, kind == S_IFDIR)?;
             let mut inode = self.new_inode(tx, ino, kind | (perm & 0o7777))?;
+            inode.set_owner(owner.uid, owner.gid);
 
             match node {
                 NewNode::File => {}

@@ -13,7 +13,7 @@ use alloc::{
 
 use fsp::{
     AttachSpec, Attaching, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData,
-    NodeId, NodeKind, Permissions, Result, StatChanges,
+    NodeId, NodeKind, Owner, Permissions, Result, StatChanges,
 };
 
 pub struct RamFsProvider {
@@ -58,8 +58,9 @@ impl FileSystemProvider for RamFsProvider {
         name: &str,
         data: NodeData,
         perms: Permissions,
+        owner: Owner,
     ) -> Result<NodeId> {
-        self.inner.lock().create(parent, name, data, perms)
+        self.inner.lock().create(parent, name, data, perms, owner)
     }
 
     fn remove(&self, parent: NodeId, name: &str) -> Result<()> {
@@ -82,6 +83,7 @@ struct FsNode {
     /// The directory containing this node; the root is its own parent. Needed for rename.
     parent: NodeId,
     perms: Permissions,
+    owner: Owner,
     modified: Option<u64>,
     content: Content,
 }
@@ -135,6 +137,7 @@ impl RamFs {
             FsNode {
                 parent: Self::ROOT,
                 perms: Permissions::all(),
+                owner: Owner::default(),
                 modified: None,
                 content: Content::Directory(BTreeMap::new()),
             },
@@ -189,6 +192,7 @@ impl RamFs {
         Ok(Metadata {
             kind,
             perms: node.perms,
+            owner: node.owner,
             modified: node.modified,
             generation: 0,
         })
@@ -240,6 +244,7 @@ impl RamFs {
         name: &str,
         data: NodeData,
         perms: Permissions,
+        owner: Owner,
     ) -> Result<NodeId> {
         validate_name(name)?;
         if self.children(parent)?.contains_key(name) {
@@ -264,6 +269,7 @@ impl RamFs {
             FsNode {
                 parent,
                 perms,
+                owner,
                 modified: None,
                 content,
             },

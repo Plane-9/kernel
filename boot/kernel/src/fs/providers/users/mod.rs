@@ -8,7 +8,7 @@ use alloc::{
 };
 use fsp::{
     Attaching, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData, NodeId, NodeKind,
-    Permissions, Result,
+    Owner, Permissions, Result,
 };
 use spin::Mutex;
 use users::UserDb;
@@ -235,6 +235,7 @@ impl FileSystemProvider for UsersProvider {
         Ok(Metadata {
             kind,
             perms: Permissions::from_octal(perms),
+            owner: Owner::default(),
             modified: None,
             generation: 0,
         })
@@ -284,6 +285,7 @@ impl FileSystemProvider for UsersProvider {
         name: &str,
         data: NodeData,
         _perms: Permissions,
+        _owner: Owner,
     ) -> Result<NodeId> {
         let parent = self.0.entry(parent)?;
         let child = match (&parent, &data) {

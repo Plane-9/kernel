@@ -2,19 +2,15 @@
 
 use core::time::Duration;
 
-use alloc::{
-    collections::BTreeMap,
-    string::{String, ToString},
-    sync::Arc,
-    vec::Vec,
-};
+use alloc::{collections::BTreeMap, string::ToString, sync::Arc, vec::Vec};
 use fsp::{
     Attaching, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData, NodeId, NodeKind,
-    Permissions, Result, StatChanges,
+    Permissions, Result,
 };
 use keys::{ITERATIONS, Key, KeyDb, SALT_LEN};
 use spin::Mutex;
 
+use super::backed::{Backing, Single};
 use crate::{rng, task};
 
 const ROOT: NodeId = NodeId(0);
@@ -23,24 +19,12 @@ const MAX_DELAY: u64 = 64;
 pub struct KeysProvider(Arc<Keys>);
 
 struct Keys {
-    backing: Arc<dyn FileSystemProvider>,
-    node: NodeId,
+    backing: Backing,
     db: Mutex<KeyDb>,
     failures: Mutex<BTreeMap<u32, u32>>,
 }
 
-static SHARED: Mutex<Option<(String, Arc<Keys>)>> = Mutex::new(None);
-
-fn read_all(provider: &dyn FileSystemProvider, node: NodeId) -> Result<Vec<u8>> {
-    let mut data = Vec::new();
-    let mut chunk = [0; 512];
-    loop {
-        match provider.read(node, data.len() as u64, &mut chunk)? {
-            0 => return Ok(data),
-            n => data.extend_from_slice(&chunk[..n]),
-        }
-    }
-}
+static SHARED: Single<Keys> = Single::new();
 
 fn uid_of(node: NodeId) -> Result<u32> {
     match node.0.checked_sub(1) {
@@ -62,7 +46,7 @@ impl Keys {
 
         let mut db = self.db.lock();
         db.insert(uid, key);
-        self.save(&db.serialize())
+        self.backing.save(&db.serialize())
     }
 
     fn check(&self, uid: u32, secret: &str) -> Result<()> {
@@ -90,55 +74,22 @@ impl Keys {
         task::sleep(Duration::from_secs(delay));
         Err(FileSystemError::PermissionDenied)
     }
-
-    fn save(&self, data: &[u8]) -> Result<()> {
-        let mut written = 0;
-        while written < data.len() {
-            match self
-                .backing
-                .write(self.node, written as u64, &data[written..])?
-            {
-                0 => return Err(FileSystemError::WriteZero),
-                n => written += n,
-            }
-        }
-        let changes = StatChanges {
-            size: Some(data.len() as u64),
-            ..Default::default()
-        };
-        self.backing.set_stat(self.node, &changes)
-    }
 }
 
 impl FileSystemProvider for KeysProvider {
     fn attach<A: Attaching>(args: &str, mut attaching: A) -> Result<Self> {
-        let mut shared = SHARED.lock();
-        if let Some((path, keys)) = &*shared {
-            return if path == args {
-                Ok(Self(keys.clone()))
-            } else {
-                Err(FileSystemError::PermissionDenied)
-            };
-        }
-
-        let (backing, node) = attaching.node(args)?;
-        let meta = backing.stat(node)?;
-        if !matches!(meta.kind, NodeData::File { .. }) {
-            return Err(FileSystemError::InvalidArgument);
-        }
-        if meta.perms.to_bits() != 0 {
-            return Err(FileSystemError::PermissionDenied);
-        }
-        let db =
-            KeyDb::parse(&read_all(&*backing, node)?).map_err(|_| FileSystemError::InvalidData)?;
-
-        let keys = Arc::new(Keys {
-            backing,
-            node,
-            db: Mutex::new(db),
-            failures: Mutex::new(BTreeMap::new()),
-        });
-        *shared = Some((args.to_string(), keys.clone()));
+        let keys = SHARED.get_or_init(args, || {
+            let (backing, meta) = Backing::open(&mut attaching, args)?;
+            if meta.perms.to_bits() != 0 {
+                return Err(FileSystemError::PermissionDenied);
+            }
+            let db = KeyDb::parse(&backing.load()?).map_err(|_| FileSystemError::InvalidData)?;
+            Ok(Keys {
+                backing,
+                db: Mutex::new(db),
+                failures: Mutex::new(BTreeMap::new()),
+            })
+        })?;
         Ok(Self(keys))
     }
 

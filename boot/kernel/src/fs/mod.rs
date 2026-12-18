@@ -21,7 +21,7 @@ use crate::{
     task,
 };
 
-static VFS: spin::Once<spin::Mutex<Vfs>> = spin::Once::new();
+static VFS: spin::Once<Vfs> = spin::Once::new();
 
 /// The provider mounted at `/` until there is a disk provider.
 fn root_spec() -> AttachSpec {
@@ -50,18 +50,17 @@ pub fn init_with(builder: VfsBuilder, root: AttachSpec) -> Result<()> {
         return Ok(());
     }
     let vfs = builder.build(root)?;
-    VFS.call_once(|| spin::Mutex::new(vfs));
+    VFS.call_once(|| vfs);
     Ok(())
 }
 
-/// Runs `f` with the VFS locked. `f` must not block: use `provider_of` for reads and writes.
-pub fn with_vfs<R>(f: impl FnOnce(&mut Vfs) -> R) -> R {
-    f(&mut VFS.get().expect("fs::init was not called").lock())
+pub fn with_vfs<R>(f: impl FnOnce(&Vfs) -> R) -> R {
+    f(VFS.get().expect("fs::init was not called"))
 }
 
 /// Like `with_vfs`, also passing a snapshot of the current task's namespace;
 /// before `task::init` the namespace is empty.
-pub fn with_ns<R>(f: impl FnOnce(&mut Vfs, &Namespace, Option<&Credentials>) -> R) -> R {
+pub fn with_ns<R>(f: impl FnOnce(&Vfs, &Namespace, Option<&Credentials>) -> R) -> R {
     let empty = Namespace::new();
     let ns = task::try_namespace();
     let cred = task::try_credentials();
@@ -74,7 +73,6 @@ pub fn owner() -> Owner {
 }
 
 /// Detaches the provider instances no namespace uses anymore.
-/// Detaching can wait for a device, so it runs after the VFS lock is released.
 pub fn release_unused() {
     let unused = with_vfs(|vfs| vfs.release_unused());
     for provider in unused {
@@ -84,13 +82,12 @@ pub fn release_unused() {
     }
 }
 
-/// The provider that owns `node`, to call after the VFS lock is released.
 pub fn provider_of(node: Node) -> Result<Arc<dyn FileSystemProvider>> {
     with_vfs(|vfs| vfs.provider(node.instance))
 }
 
 // ---------------------------------------------------------------------------
-// Path-based API. Reads and writes run without the VFS lock, since devices can block.
+// Path-based API.
 // ---------------------------------------------------------------------------
 
 /// Default permissions for new files: rw-r--r--.

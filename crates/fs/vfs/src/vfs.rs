@@ -135,15 +135,48 @@ fn construct<P: FileSystemProvider + 'static>(
     Ok(Arc::new(P::attach(args, attaching)?))
 }
 
-struct Attacher<'a> {
-    vfs: &'a mut Vfs,
+/// The specs being attached by the resolution that led here, innermost first.
+struct Chain<'a> {
+    spec: &'a AttachSpec,
+    next: Option<&'a Chain<'a>>,
+}
+
+#[derive(Clone, Copy)]
+struct Cx<'a> {
     ns: &'a Namespace,
     cred: Option<&'a Credentials>,
+    chain: Option<&'a Chain<'a>>,
+}
+
+impl<'a> Cx<'a> {
+    fn new(ns: &'a Namespace, cred: Option<&'a Credentials>) -> Self {
+        Self {
+            ns,
+            cred,
+            chain: None,
+        }
+    }
+
+    fn attaching(&self, spec: &AttachSpec) -> bool {
+        let mut link = self.chain;
+        while let Some(chain) = link {
+            if chain.spec == spec {
+                return true;
+            }
+            link = chain.next;
+        }
+        false
+    }
+}
+
+struct Attacher<'a> {
+    vfs: &'a Vfs,
+    cx: Cx<'a>,
 }
 
 impl Attaching for Attacher<'_> {
     fn node(&mut self, path: &str) -> Result<(Arc<dyn FileSystemProvider>, NodeId)> {
-        let node = self.vfs.resolve_in(self.ns, self.cred, path)?;
+        let node = self.vfs.locate_with(self.cx, path, true)?.node;
         Ok((self.vfs.provider(node.instance)?, node.id))
     }
 }
@@ -170,11 +203,12 @@ impl VfsBuilder {
     pub fn build(self, root: AttachSpec) -> Result<Vfs> {
         let mut vfs = Vfs {
             registry: self.registry,
-            instances: BTreeMap::new(),
-            by_spec: BTreeMap::new(),
-            mounts: BTreeMap::new(),
-            attaching: Vec::new(),
-            next_instance_id: 0,
+            state: spin::Mutex::new(State {
+                instances: BTreeMap::new(),
+                by_spec: BTreeMap::new(),
+                mounts: BTreeMap::new(),
+                next_instance_id: 0,
+            }),
             // Placeholder, replaced right below once the root instance exists.
             root: Node {
                 instance: InstanceId(0),
@@ -182,7 +216,7 @@ impl VfsBuilder {
             },
         };
 
-        let instance = vfs.get_or_attach(&Namespace::new(), None, &root)?;
+        let instance = vfs.get_or_attach(Cx::new(&Namespace::new(), None), &root)?;
         vfs.root = vfs.root_of(instance)?;
 
         Ok(vfs)
@@ -195,18 +229,29 @@ impl Default for VfsBuilder {
     }
 }
 
-pub struct Vfs {
-    /// Provider type name → constructor.
-    registry: BTreeMap<String, Constructor>,
-    /// Running instances.
+/// Only held for a moment: providers are never called with it held.
+struct State {
     instances: BTreeMap<InstanceId, Arc<dyn FileSystemProvider>>,
     /// Spec → running instance. Two attachments with the same spec share one instance.
     /// Namespace provider mounts are not listed here: each has its own instance.
     by_spec: BTreeMap<AttachSpec, InstanceId>,
     /// Instances started for namespace provider mounts; released once the mount is gone.
     mounts: BTreeMap<InstanceId, Weak<ProviderAttach>>,
-    attaching: Vec<AttachSpec>,
     next_instance_id: u64,
+}
+
+impl State {
+    fn add(&mut self, provider: Arc<dyn FileSystemProvider>) -> InstanceId {
+        let instance = InstanceId(self.next_instance_id);
+        self.next_instance_id += 1;
+        self.instances.insert(instance, provider);
+        instance
+    }
+}
+
+pub struct Vfs {
+    registry: BTreeMap<String, Constructor>,
+    state: spin::Mutex<State>,
     root: Node,
 }
 
@@ -217,29 +262,29 @@ impl Vfs {
     }
 
     /// Resolves an absolute path, following attachments and symlinks, including on the last component.
-    pub fn resolve(&mut self, path: impl AsRef<str>) -> Result<Node> {
+    pub fn resolve(&self, path: impl AsRef<str>) -> Result<Node> {
         Ok(self.locate(path)?.node)
     }
 
     /// Resolves an absolute path without following the last component if it is an attachment
     /// or a symlink. Use it to inspect, edit or remove the redirect itself.
-    pub fn resolve_no_follow(&mut self, path: impl AsRef<str>) -> Result<Node> {
+    pub fn resolve_no_follow(&self, path: impl AsRef<str>) -> Result<Node> {
         Ok(self.locate_no_follow(path)?.node)
     }
 
     /// Like `resolve`, also returning the real path to the node.
-    pub fn locate(&mut self, path: impl AsRef<str>) -> Result<Located> {
-        self.locate_with(&Namespace::new(), None, path.as_ref(), true)
+    pub fn locate(&self, path: impl AsRef<str>) -> Result<Located> {
+        self.locate_with(Cx::new(&Namespace::new(), None), path.as_ref(), true)
     }
 
     /// Like `resolve_no_follow`, also returning the real path to the node.
-    pub fn locate_no_follow(&mut self, path: impl AsRef<str>) -> Result<Located> {
-        self.locate_with(&Namespace::new(), None, path.as_ref(), false)
+    pub fn locate_no_follow(&self, path: impl AsRef<str>) -> Result<Located> {
+        self.locate_with(Cx::new(&Namespace::new(), None), path.as_ref(), false)
     }
 
     /// Like `resolve`, applying the shadowings of `ns` at every step.
     pub fn resolve_in(
-        &mut self,
+        &self,
         ns: &Namespace,
         cred: Option<&Credentials>,
         path: impl AsRef<str>,
@@ -249,7 +294,7 @@ impl Vfs {
 
     /// Like `resolve_no_follow`, applying the shadowings of `ns` at every step.
     pub fn resolve_no_follow_in(
-        &mut self,
+        &self,
         ns: &Namespace,
         cred: Option<&Credentials>,
         path: impl AsRef<str>,
@@ -259,52 +304,42 @@ impl Vfs {
 
     /// Like `locate`, applying the shadowings of `ns` at every step.
     pub fn locate_in(
-        &mut self,
+        &self,
         ns: &Namespace,
         cred: Option<&Credentials>,
         path: impl AsRef<str>,
     ) -> Result<Located> {
-        self.locate_with(ns, cred, path.as_ref(), true)
+        self.locate_with(Cx::new(ns, cred), path.as_ref(), true)
     }
 
     /// Like `locate_no_follow`, applying the shadowings of `ns` at every step.
     pub fn locate_no_follow_in(
-        &mut self,
+        &self,
         ns: &Namespace,
         cred: Option<&Credentials>,
         path: impl AsRef<str>,
     ) -> Result<Located> {
-        self.locate_with(ns, cred, path.as_ref(), false)
+        self.locate_with(Cx::new(ns, cred), path.as_ref(), false)
     }
 
     /// The node a namespace rule over `path` must be keyed on: resolved through `ns`,
     /// except that the shadowings of the last node itself are not applied.
     pub fn locate_target_in(
-        &mut self,
+        &self,
         ns: &Namespace,
         cred: Option<&Credentials>,
         path: impl AsRef<str>,
     ) -> Result<Located> {
-        Ok(self.route(ns, cred, path.as_ref(), true)?.into_target())
+        Ok(self
+            .route(Cx::new(ns, cred), path.as_ref(), true)?
+            .into_target())
     }
 
-    fn locate_with(
-        &mut self,
-        ns: &Namespace,
-        cred: Option<&Credentials>,
-        path: &str,
-        follow_last: bool,
-    ) -> Result<Located> {
-        self.route(ns, cred, path, follow_last)?.into_located()
+    fn locate_with(&self, cx: Cx<'_>, path: &str, follow_last: bool) -> Result<Located> {
+        self.route(cx, path, follow_last)?.into_located()
     }
 
-    fn route(
-        &mut self,
-        ns: &Namespace,
-        cred: Option<&Credentials>,
-        path: &str,
-        follow_last: bool,
-    ) -> Result<Route> {
+    fn route(&self, cx: Cx<'_>, path: &str, follow_last: bool) -> Result<Route> {
         if !path.starts_with('/') {
             return Err(FileSystemError::InvalidPath);
         }
@@ -315,20 +350,19 @@ impl Vfs {
         let mut route = Route {
             levels: vec![Level {
                 node: root,
-                candidates: self.expand(ns, cred, &[root])?,
+                candidates: self.expand(cx, &[root])?,
             }],
             names: Vec::new(),
         };
         let mut redirects = 0;
-        self.walk_path(ns, cred, &mut route, path, follow_last, &mut redirects)?;
+        self.walk_path(cx, &mut route, path, follow_last, &mut redirects)?;
 
         Ok(route)
     }
 
     fn walk_path(
-        &mut self,
-        ns: &Namespace,
-        cred: Option<&Credentials>,
+        &self,
+        cx: Cx<'_>,
         route: &mut Route,
         path: &str,
         follow_last: bool,
@@ -352,9 +386,9 @@ impl Vfs {
                 _ => {}
             }
 
-            match self.lookup(ns, cred, route.candidates(), name, follow, redirects)? {
+            match self.lookup(cx, route.candidates(), name, follow, redirects)? {
                 Found::Nodes(found) => {
-                    let candidates = self.expand(ns, cred, &found)?;
+                    let candidates = self.expand(cx, &found)?;
                     route.levels.push(Level {
                         node: found[0],
                         candidates,
@@ -368,7 +402,7 @@ impl Vfs {
                     if target.starts_with('/') {
                         route.to_root();
                     }
-                    self.walk_path(ns, cred, route, &target, true, redirects)?;
+                    self.walk_path(cx, route, &target, true, redirects)?;
                 }
             }
         }
@@ -378,9 +412,8 @@ impl Vfs {
 
     /// Looks `name` up in every one of `dirs`. Fails with the first error if none has it.
     fn lookup(
-        &mut self,
-        ns: &Namespace,
-        cred: Option<&Credentials>,
+        &self,
+        cx: Cx<'_>,
         dirs: &[Node],
         name: &str,
         follow: bool,
@@ -390,7 +423,7 @@ impl Vfs {
         let mut first_err = None;
 
         for dir in dirs {
-            if let Err(err) = self.check(cred, *dir, Credentials::EXEC) {
+            if let Err(err) = self.check(cx.cred, *dir, Credentials::EXEC) {
                 first_err.get_or_insert(err);
                 continue;
             }
@@ -416,7 +449,7 @@ impl Vfs {
                 NodeData::Attachment(spec) => {
                     Self::count_redirect(redirects)?;
                     let attached = self
-                        .get_or_attach(ns, cred, &spec)
+                        .get_or_attach(cx, &spec)
                         .and_then(|instance| self.root_of(instance));
                     match attached {
                         Ok(root) => push_unique(&mut found, root),
@@ -446,29 +479,24 @@ impl Vfs {
 
     /// Applies `ns` to `found`. A rule on the visible node covers the whole union:
     /// its own entry in the rule stands for all of `found`.
-    fn expand(
-        &mut self,
-        ns: &Namespace,
-        cred: Option<&Credentials>,
-        found: &[Node],
-    ) -> Result<Vec<Node>> {
+    fn expand(&self, cx: Cx<'_>, found: &[Node]) -> Result<Vec<Node>> {
         let visible = found[0];
         let own = [NsSource::Node(visible)];
         let mut nodes = Vec::new();
 
-        for source in ns.sources(&visible).unwrap_or(&own) {
+        for source in cx.ns.sources(&visible).unwrap_or(&own) {
             if *source != own[0] {
-                let node = self.source_node(ns, cred, source)?;
+                let node = self.source_node(cx, source)?;
                 push_unique(&mut nodes, node);
                 continue;
             }
             push_unique(&mut nodes, visible);
             for &lower in &found[1..] {
-                match ns.sources(&lower) {
+                match cx.ns.sources(&lower) {
                     None => push_unique(&mut nodes, lower),
                     Some(sources) => {
                         for source in sources {
-                            let node = self.source_node(ns, cred, source)?;
+                            let node = self.source_node(cx, source)?;
                             push_unique(&mut nodes, node);
                         }
                     }
@@ -480,21 +508,27 @@ impl Vfs {
     }
 
     /// The node behind a source, starting its provider if this is the first use.
-    fn source_node(
-        &mut self,
-        ns: &Namespace,
-        cred: Option<&Credentials>,
-        source: &NsSource,
-    ) -> Result<Node> {
+    fn source_node(&self, cx: Cx<'_>, source: &NsSource) -> Result<Node> {
         match source {
             NsSource::Node(node) => Ok(*node),
             NsSource::Provider(mount) => {
                 let instance = match mount.instance.get() {
                     Some(&instance) => instance,
                     None => {
-                        let instance = self.instantiate(ns, cred, &mount.spec)?;
-                        self.mounts.insert(instance, Arc::downgrade(mount));
-                        *mount.instance.call_once(|| instance)
+                        let provider = self.instantiate(cx, &mount.spec)?;
+                        let mut state = self.state.lock();
+                        match mount.instance.get() {
+                            Some(&instance) => {
+                                drop(state);
+                                let _ = provider.detach();
+                                instance
+                            }
+                            None => {
+                                let instance = state.add(provider);
+                                state.mounts.insert(instance, Arc::downgrade(mount));
+                                *mount.instance.call_once(|| instance)
+                            }
+                        }
                     }
                 };
                 self.root_of(instance)
@@ -516,45 +550,32 @@ impl Vfs {
         }
     }
 
-    /// Starts a new instance, without sharing it through `by_spec`.
-    fn instantiate(
-        &mut self,
-        ns: &Namespace,
-        cred: Option<&Credentials>,
-        spec: &AttachSpec,
-    ) -> Result<InstanceId> {
+    fn instantiate(&self, cx: Cx<'_>, spec: &AttachSpec) -> Result<Arc<dyn FileSystemProvider>> {
         let constructor = *self
             .registry
             .get(&spec.provider)
             .ok_or(FileSystemError::UnknownProvider)?;
         // TODO: trust policy, i.e. whether the attachment's provider may start `spec.provider`.
-        if self.attaching.contains(spec) {
+        if cx.attaching(spec) {
             return Err(FileSystemError::TooManyRedirects);
         }
-        self.attaching.push(spec.clone());
-        let provider = constructor(
-            &spec.args,
-            Attacher {
-                vfs: self,
-                ns,
-                cred,
-            },
-        );
-        self.attaching.pop();
-        let provider = provider?;
-
-        let instance = InstanceId(self.next_instance_id);
-        self.next_instance_id += 1;
-        self.instances.insert(instance, provider);
-
-        Ok(instance)
+        let chain = Chain {
+            spec,
+            next: cx.chain,
+        };
+        let cx = Cx {
+            chain: Some(&chain),
+            ..cx
+        };
+        constructor(&spec.args, Attacher { vfs: self, cx })
     }
 
     /// Removes the instances of namespace mounts that no namespace holds anymore.
     /// The caller must call `detach` on each returned provider, outside any lock it holds,
     /// since detaching may wait for a device.
-    pub fn release_unused(&mut self) -> Vec<Arc<dyn FileSystemProvider>> {
-        let unused: Vec<InstanceId> = self
+    pub fn release_unused(&self) -> Vec<Arc<dyn FileSystemProvider>> {
+        let mut state = self.state.lock();
+        let unused: Vec<InstanceId> = state
             .mounts
             .iter()
             .filter(|(_, mount)| mount.strong_count() == 0)
@@ -563,14 +584,14 @@ impl Vfs {
         unused
             .into_iter()
             .filter_map(|id| {
-                self.mounts.remove(&id);
-                self.instances.remove(&id)
+                state.mounts.remove(&id);
+                state.instances.remove(&id)
             })
             .collect()
     }
 
     /// Like `release_unused`, detaching the providers right away.
-    pub fn detach_unused(&mut self) -> Result<()> {
+    pub fn detach_unused(&self) -> Result<()> {
         let mut result = Ok(());
         for provider in self.release_unused() {
             result = result.and(provider.detach());
@@ -579,24 +600,27 @@ impl Vfs {
     }
 
     /// The shared instance for an attachment's `spec`.
-    fn get_or_attach(
-        &mut self,
-        ns: &Namespace,
-        cred: Option<&Credentials>,
-        spec: &AttachSpec,
-    ) -> Result<InstanceId> {
-        if let Some(&instance) = self.by_spec.get(spec) {
+    fn get_or_attach(&self, cx: Cx<'_>, spec: &AttachSpec) -> Result<InstanceId> {
+        let shared = self.state.lock().by_spec.get(spec).copied();
+        if let Some(instance) = shared {
             return Ok(instance);
         }
-        let instance = self.instantiate(ns, cred, spec)?;
-        self.by_spec.insert(spec.clone(), instance);
+        let provider = self.instantiate(cx, spec)?;
+        let mut state = self.state.lock();
+        if let Some(&instance) = state.by_spec.get(spec) {
+            drop(state);
+            let _ = provider.detach();
+            return Ok(instance);
+        }
+        let instance = state.add(provider);
+        state.by_spec.insert(spec.clone(), instance);
         Ok(instance)
     }
 
-    /// Cloning the `Arc` releases the borrow on `self`, so callers can keep using the provider
-    /// while attaching new instances.
     pub fn provider(&self, instance: InstanceId) -> Result<Arc<dyn FileSystemProvider>> {
-        self.instances
+        self.state
+            .lock()
+            .instances
             .get(&instance)
             .cloned()
             .ok_or(FileSystemError::Stale)
@@ -762,7 +786,7 @@ impl Vfs {
     /// Creates the last component of `path` inside its parent, which must already exist.
     /// Creating `/` is `AlreadyExists`.
     pub fn create_at(
-        &mut self,
+        &self,
         path: &Path,
         data: NodeData,
         perms: Permissions,
@@ -774,7 +798,7 @@ impl Vfs {
     /// Like `create_at`, through `ns`: a union creates in its first member,
     /// and a voided path is `PermissionDenied`.
     pub fn create_at_in(
-        &mut self,
+        &self,
         ns: &Namespace,
         cred: Option<&Credentials>,
         path: &Path,
@@ -802,7 +826,7 @@ impl Vfs {
 
     /// Removes the last component of `path` from its parent. An attachment or symlink there
     /// is removed itself, not what it points to. Removing `/` is `InvalidPath`.
-    pub fn remove_at(&mut self, path: &Path) -> Result<()> {
+    pub fn remove_at(&self, path: &Path) -> Result<()> {
         self.remove_at_in(&Namespace::new(), None, path)
     }
 
@@ -810,7 +834,7 @@ impl Vfs {
     /// A voided path is `NotFound`; a shadowed one is `PermissionDenied`, since removing
     /// would hit the hidden original instead of what the path shows.
     pub fn remove_at_in(
-        &mut self,
+        &self,
         ns: &Namespace,
         cred: Option<&Credentials>,
         path: &Path,
@@ -826,7 +850,7 @@ impl Vfs {
             }
         }
         let dirs = self
-            .route(ns, cred, parent.as_ref(), true)?
+            .route(Cx::new(ns, cred), parent.as_ref(), true)?
             .candidates()
             .to_vec();
         for dir in &dirs {
@@ -841,13 +865,13 @@ impl Vfs {
     /// Every entry of the directory at `path`, through `ns`: a union lists each member's
     /// entries, the first of each name winning, and voided entries are hidden.
     pub fn read_dir_in(
-        &mut self,
+        &self,
         ns: &Namespace,
         cred: Option<&Credentials>,
         path: impl AsRef<str>,
     ) -> Result<Vec<DirEntry>> {
         let dirs = self
-            .route(ns, cred, path.as_ref(), true)?
+            .route(Cx::new(ns, cred), path.as_ref(), true)?
             .candidates()
             .to_vec();
         if dirs.is_empty() {
@@ -869,7 +893,7 @@ impl Vfs {
             };
             for entry in listed {
                 if seen.insert(entry.name.clone())
-                    && !self.is_voided(ns, cred, dir.instance, &entry)
+                    && !self.is_voided(Cx::new(ns, cred), dir.instance, &entry)
                 {
                     entries.push(entry);
                 }
@@ -879,13 +903,7 @@ impl Vfs {
     }
 
     /// Whether `ns` voids `entry`, looked up as walking would: attachments by their root.
-    fn is_voided(
-        &mut self,
-        ns: &Namespace,
-        cred: Option<&Credentials>,
-        instance: InstanceId,
-        entry: &DirEntry,
-    ) -> bool {
+    fn is_voided(&self, cx: Cx<'_>, instance: InstanceId, entry: &DirEntry) -> bool {
         let mut node = Node {
             instance,
             id: entry.node,
@@ -893,7 +911,7 @@ impl Vfs {
         if entry.kind == NodeKind::Attachment {
             let root = self.stat(node).and_then(|meta| match meta.kind {
                 NodeData::Attachment(spec) => {
-                    let instance = self.get_or_attach(ns, cred, &spec)?;
+                    let instance = self.get_or_attach(cx, &spec)?;
                     self.root_of(instance)
                 }
                 _ => Err(FileSystemError::Stale),
@@ -903,7 +921,7 @@ impl Vfs {
                 Err(_) => return false,
             }
         }
-        ns.is_voided(&node)
+        cx.ns.is_voided(&node)
     }
 }
 
@@ -1034,7 +1052,7 @@ mod tests {
         let mut builder = VfsBuilder::new();
         builder.register::<Tree>("tree");
         builder.register::<Backed>("backed");
-        let mut vfs = builder
+        let vfs = builder
             .build(AttachSpec {
                 provider: "tree".into(),
                 args: String::new(),
@@ -1088,7 +1106,7 @@ mod tests {
     fn modes_decide_who_gets_in() {
         let mut builder = VfsBuilder::new();
         builder.register::<Owned>("owned");
-        let mut vfs = builder
+        let vfs = builder
             .build(AttachSpec {
                 provider: "owned".into(),
                 args: String::new(),
@@ -1138,7 +1156,7 @@ mod tests {
             provider: "empty".into(),
             args: args.into(),
         };
-        let mut vfs = builder.build(spec("root")).unwrap();
+        let vfs = builder.build(spec("root")).unwrap();
 
         let mut ns = Namespace::new();
         let target = vfs.locate_target_in(&ns, None, "/").unwrap();

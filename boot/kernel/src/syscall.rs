@@ -3,7 +3,7 @@ use core::time::Duration;
 use abi::{
     CURRENT_OFFSET, DirEntry, NAME_MAX, Stat, StatChanges as RawChanges,
     errno::*,
-    exit_flags, kind, open_flags as of,
+    exit_flags, futex_ops, kind, open_flags as of,
     rfork_flags::{RFFD, RFMEM, RFNS, RFPROC},
     setstat, sysnum,
 };
@@ -50,6 +50,7 @@ pub extern "C" fn dispatch(regs: &mut TrapFrame) {
         sysnum::DEFFSP => sys_deffsp(regs[0], regs[1]),
         sysnum::FSYNC => sys_fsync(regs[0]),
         sysnum::SETSTAT => sys_setstat(regs[0], regs[1], regs[2]),
+        sysnum::FUTEX => sys_futex(regs[0], regs[1], regs[2], regs[3]),
         _ => Err(ENOSYS),
     };
     if task::killed() {
@@ -523,6 +524,33 @@ fn sys_deffsp(name_ptr: u64, name_len: u64) -> SysResult {
     let name = core::str::from_utf8(&bytes).map_err(|_| EINVAL)?;
     let file = File::serve(name).map_err(errno)?;
     Ok(task::fds().lock().insert(file) as u64)
+}
+
+fn sys_futex(addr: u64, op: u64, value: u64, timeout_ns: u64) -> SysResult {
+    if addr % 4 != 0 {
+        return Err(EINVAL);
+    }
+    check(addr, 4, false)?;
+    let space = task::space().ok_or(EINVAL)?;
+    let key = (space.pml4().start_address().as_u64(), addr);
+    match op {
+        futex_ops::WAIT => {
+            let deadline = (timeout_ns != u64::MAX).then(|| {
+                let ticks = time::duration_to_ticks(Duration::from_nanos(timeout_ns));
+                time::ticks().saturating_add(ticks).saturating_add(1)
+            });
+            // The page was checked above and stays mapped: memory is never unmapped.
+            let holds = || unsafe { core::ptr::read_volatile(addr as *const u32) } == value as u32;
+            match task::futex::wait(key, holds, deadline) {
+                Ok(()) => Ok(0),
+                Err(task::futex::WaitError::Changed) => Err(EAGAIN),
+                Err(task::futex::WaitError::TimedOut) => Err(ETIMEDOUT),
+                Err(task::futex::WaitError::Killed) => Err(EINTR),
+            }
+        }
+        futex_ops::WAKE => Ok(task::futex::wake(key, value as usize) as u64),
+        _ => Err(EINVAL),
+    }
 }
 
 fn sys_fsync(_fd: u64) -> SysResult {

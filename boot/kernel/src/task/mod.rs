@@ -19,6 +19,7 @@ use x86_64::{
     registers::control::{Cr3, Cr3Flags},
 };
 
+pub mod futex;
 mod sleep;
 mod switch;
 

@@ -30,6 +30,11 @@ pub fn sleep_until(deadline: u64) {
     }
 }
 
+/// Wakes `id` once `deadline` passes, if it is blocked then. Call with interrupts off.
+pub fn wake_at(deadline: u64, id: u64) {
+    SLEEPERS.lock().add(deadline, id);
+}
+
 pub fn wake_expired() {
     let Some(mut sleepers) = SLEEPERS.try_lock() else {
         return;

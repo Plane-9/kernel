@@ -46,6 +46,10 @@ pub mod sysnum {
     pub const EXEC: u64 = 27;
     /// SETSTAT(path_ptr, path_len, changes_ptr): applies a `StatChanges`
     pub const SETSTAT: u64 = 28;
+    /// FUTEX(addr, op, value, timeout_ns): `futex_ops::WAIT` sleeps while the u32 at `addr`
+    /// holds `value`, for at most `timeout_ns` (`u64::MAX`: no limit), and may return early;
+    /// `futex_ops::WAKE` wakes up to `value` waiters and returns how many
+    pub const FUTEX: u64 = 29;
 }
 
 /// READ and WRITE at this offset use the file position.
@@ -78,6 +82,7 @@ pub mod errno {
     pub const ENAMETOOLONG: i64 = 36;
     pub const ENOSYS: i64 = 38;
     pub const ENOTEMPTY: i64 = 39;
+    pub const ETIMEDOUT: i64 = 110;
 }
 
 pub mod open_flags {
@@ -87,6 +92,11 @@ pub mod open_flags {
     pub const TRUNC: u64 = 8;
     pub const APPEND: u64 = 16;
     pub const EXCL: u64 = 32;
+}
+
+pub mod futex_ops {
+    pub const WAIT: u64 = 0;
+    pub const WAKE: u64 = 1;
 }
 
 pub mod exit_flags {

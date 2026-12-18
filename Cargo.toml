@@ -10,6 +10,7 @@ members = [
     "crates/fs/block",
     "crates/fs/ext4",
     "crates/auth/keys",
+    "crates/auth/users",
     "crates/console",
     "crates/execution/galadriel",
     "crates/execution/sched", 

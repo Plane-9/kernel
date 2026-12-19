@@ -14,7 +14,6 @@ use crate::with;
 pub const USER_SLOT: usize = 1; // 0x0000_0080_0000_0000..0x0000_0100_0000_0000
 pub const USER_BASE: u64 = (USER_SLOT as u64) << 39;
 pub const USER_END: u64 = USER_BASE + (1 << 39);
-
 #[derive(Clone, Copy)]
 struct Heap {
     start: u64,
@@ -93,13 +92,39 @@ impl AddressSpace {
     }
 
     fn copy_bytes(&self, start: u64, bytes: &[u8], require_writable: bool) -> bool {
-        if bytes.is_empty() {
+        self.with_user_range(
+            start,
+            bytes.len(),
+            require_writable,
+            |done, page, count| unsafe {
+                core::ptr::copy_nonoverlapping(bytes.as_ptr().add(done), page, count)
+            },
+        )
+    }
+
+    /// Copies user memory into `out`; the range cannot be unmapped halfway through.
+    pub fn read_from_user(&self, start: u64, out: &mut [u8]) -> bool {
+        self.with_user_range(start, out.len(), false, |done, page, count| unsafe {
+            core::ptr::copy_nonoverlapping(page, out.as_mut_ptr().add(done), count)
+        })
+    }
+
+    /// Calls `f(done, page, count)` for each piece of [start, start+len) once all of it is
+    /// checked mapped, holding the memory lock throughout.
+    fn with_user_range(
+        &self,
+        start: u64,
+        len: usize,
+        require_writable: bool,
+        mut f: impl FnMut(usize, *mut u8, usize),
+    ) -> bool {
+        if len == 0 {
             return true;
         }
-        let Ok(len) = u64::try_from(bytes.len()) else {
+        let Ok(len64) = u64::try_from(len) else {
             return false;
         };
-        let Some(end) = start.checked_add(len) else {
+        let Some(end) = start.checked_add(len64) else {
             return false;
         };
         if start < USER_BASE || end > USER_END {
@@ -123,25 +148,19 @@ impl AddressSpace {
                 return false;
             }
 
-            let mut copied = 0;
-            while copied < bytes.len() {
-                let address = start + copied as u64;
+            let mut done = 0;
+            while done < len {
+                let address = start + done as u64;
                 let TranslateResult::Mapped { frame, offset, .. } =
                     mapper.translate(VirtAddr::new(address))
                 else {
                     return false;
                 };
                 let page_remaining = (4096 - (address & 4095)) as usize;
-                let count = page_remaining.min(bytes.len() - copied);
-                let destination = m.offset + frame.start_address().as_u64() + offset;
-                unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        bytes.as_ptr().add(copied),
-                        destination.as_mut_ptr(),
-                        count,
-                    );
-                }
-                copied += count;
+                let count = page_remaining.min(len - done);
+                let page = m.offset + frame.start_address().as_u64() + offset;
+                f(done, page.as_mut_ptr(), count);
+                done += count;
             }
             true
         })
@@ -318,3 +337,4 @@ impl Drop for AddressSpace {
         });
     }
 }
+

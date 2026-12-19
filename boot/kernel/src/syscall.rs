@@ -77,10 +77,11 @@ fn sys_exit(code: u64, flags: u64) -> SysResult {
 }
 
 fn sys_write(fd: u64, ptr: u64, len: u64, offset: u64) -> SysResult {
-    let buf = user_slice(ptr, len)?;
+    // A copy: another thread may unmap the buffer while the write blocks.
+    let buf = copy_user_bytes(ptr, len)?;
     let file = task::fds().lock().get(fd as _).ok_or(EBADF)?; // guard dropped here
     move_to(&file, offset)?;
-    file.write(buf).map(|n| n as u64).map_err(errno)
+    file.write(&buf).map(|n| n as u64).map_err(errno)
 }
 
 fn sys_read(fd: u64, ptr: u64, len: u64, offset: u64) -> SysResult {
@@ -461,7 +462,7 @@ fn sys_fstat(fd: u64, stat_ptr: u64) -> SysResult {
 
 fn write_stat(out_ptr: u64, st: &Stat) -> SysResult {
     // The first 4 bytes of the user's struct are its size.
-    let hdr = user_slice(out_ptr, 4)?;
+    let hdr = copy_user_bytes(out_ptr, 4)?;
     let caller = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as usize;
     if caller < 8 {
         return Err(EINVAL); // too small to hold even kind
@@ -586,8 +587,11 @@ fn sys_futex(addr: u64, op: u64, value: u64, timeout_ns: u64) -> SysResult {
                 let ticks = time::duration_to_ticks(Duration::from_nanos(timeout_ns));
                 time::ticks().saturating_add(ticks).saturating_add(1)
             });
-            // The page was checked above and stays mapped: memory is never unmapped.
-            let holds = || unsafe { core::ptr::read_volatile(addr as *const u32) } == value as u32;
+            // Unmapped meanwhile, the word no longer holds `value`.
+            let holds = || {
+                let mut word = [0; 4];
+                space.read_from_user(addr, &mut word) && u32::from_le_bytes(word) == value as u32
+            };
             match task::futex::wait(key, holds, deadline) {
                 Ok(()) => Ok(0),
                 Err(task::futex::WaitError::Changed) => Err(EAGAIN),
@@ -649,14 +653,6 @@ fn check(ptr: u64, len: u64, write: bool) -> Result<(), i64> {
     Ok(())
 }
 
-fn user_slice(ptr: u64, len: u64) -> Result<&'static [u8], i64> {
-    check(ptr, len, false)?;
-    if len == 0 {
-        return Ok(&[]);
-    }
-    Ok(unsafe { core::slice::from_raw_parts(ptr as *const u8, len as usize) })
-}
-
 fn write_user_bytes(ptr: u64, bytes: &[u8]) -> Result<(), i64> {
     if bytes.is_empty() {
         return Ok(());
@@ -670,10 +666,17 @@ fn write_user_bytes(ptr: u64, bytes: &[u8]) -> Result<(), i64> {
 }
 
 fn copy_user_bytes(ptr: u64, len: u64) -> Result<Vec<u8>, i64> {
-    let bytes = user_slice(ptr, len)?;
+    check(ptr, len, false)?;
     let mut copy = Vec::new();
-    copy.try_reserve_exact(bytes.len()).map_err(|_| ENOMEM)?;
-    copy.extend_from_slice(bytes);
+    if len == 0 {
+        return Ok(copy);
+    }
+    copy.try_reserve_exact(len as usize).map_err(|_| ENOMEM)?;
+    copy.resize(len as usize, 0);
+    let space = task::space().ok_or(EFAULT)?;
+    if !space.read_from_user(ptr, &mut copy) {
+        return Err(EFAULT);
+    }
     Ok(copy)
 }
 
@@ -692,14 +695,14 @@ mod tests {
             (USER_BASE, u64::MAX),
         ] {
             assert_eq!(check(ptr, len, false), Err(EFAULT));
-            assert_eq!(user_slice(ptr, len).err(), Some(EFAULT));
+            assert_eq!(copy_user_bytes(ptr, len).err(), Some(EFAULT));
             assert_eq!(check(ptr, len, true), Err(EFAULT));
         }
     }
 
     #[test]
     fn zero_length_slices_do_not_validate_or_dereference_the_pointer() {
-        assert!(user_slice(u64::MAX, 0).unwrap().is_empty());
+        assert!(copy_user_bytes(u64::MAX, 0).unwrap().is_empty());
         assert!(write_user_bytes(0x0000_8000_0000_0000, &[]).is_ok());
     }
 }

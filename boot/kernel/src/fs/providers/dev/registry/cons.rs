@@ -8,7 +8,7 @@ use crate::{
         FileSystemError, Result,
         providers::dev::{Device, registry},
     },
-    input::{Key, Keyboard},
+    input::{self, Key, Keyboard},
 };
 
 pub struct Cons {
@@ -17,7 +17,8 @@ pub struct Cons {
 }
 
 /// `/dev/consctl`: `echo on|off` shows or hides what is typed, as for passwords;
-/// `cursor off|block|line|underline` sets how the cursor is drawn.
+/// `cursor off|block|line|underline` sets how the cursor is drawn;
+/// `fg G` makes Ctrl+C interrupt process group G, `fg 0` stops it.
 pub struct ConsCtl {
     echo: Arc<AtomicBool>,
 }
@@ -30,7 +31,7 @@ impl Cons {
         }
     }
 
-    fn read_line(&self) -> Option<String> {
+    fn read_line(&self) -> Result<Option<String>> {
         let echo = self.echo.load(Ordering::Relaxed);
         let mut line = String::new();
         loop {
@@ -38,19 +39,19 @@ impl Cons {
                 Ok(Key::Enter) => {
                     cons::write_terminal(format_args!("\n"));
                     line.push('\n');
-                    return Some(line);
+                    return Ok(Some(line));
                 }
                 Ok(Key::Backspace) => {
                     if line.pop().is_some() && echo {
                         cons::backspace_terminal();
                     }
                 }
-                Ok(Key::Control('d')) if line.is_empty() => return None,
-                Err(_) => return None,
+                Ok(Key::Control('d')) if line.is_empty() => return Ok(None),
+                Err(_) => return Err(FileSystemError::Interrupted),
                 // Only reaches here with no job in front: drops the line, as shells do.
                 Ok(Key::Control('c')) => {
                     cons::write_terminal(format_args!("^C\n"));
-                    return Some(String::from("\n"));
+                    return Ok(Some(String::from("\n")));
                 }
                 Ok(Key::Char(c)) => {
                     line.push(c);
@@ -68,7 +69,7 @@ impl Device for Cons {
     fn read(&self, _file: usize, _offset: u64, buf: &mut [u8]) -> Result<usize> {
         // Never wait for keys while holding `pending`.
         if self.pending.lock().is_empty() {
-            match self.read_line() {
+            match self.read_line()? {
                 Some(line) => self.pending.lock().extend(line.bytes()),
                 None => return Ok(0),
             }
@@ -99,7 +100,12 @@ impl Device for ConsCtl {
             .iter()
             .find(|(_, shape)| *shape == cons::cursor_shape())
             .map_or("off", |(name, _)| name);
-        let state = format!("echo {}\ncursor {}\n", echo, cursor);
+        let state = format!(
+            "echo {}\ncursor {}\nfg {}\n",
+            echo,
+            cursor,
+            input::foreground()
+        );
         let rest = state.as_bytes().get(offset as usize..).unwrap_or_default();
         let n = rest.len().min(buf.len());
         buf[..n].copy_from_slice(&rest[..n]);
@@ -109,6 +115,12 @@ impl Device for ConsCtl {
     fn write(&self, _file: usize, _offset: u64, buf: &[u8]) -> Result<usize> {
         let command = core::str::from_utf8(buf).map_err(|_| FileSystemError::InvalidData)?;
         match command.trim().split_once(' ') {
+            Some(("fg", group)) => input::set_foreground(
+                group
+                    .parse()
+                    .map_err(|_| FileSystemError::InvalidArgument)?,
+            ),
+            None if command.trim() == "fg" => input::set_foreground(0),
             Some(("echo", "on")) => self.echo.store(true, Ordering::Relaxed),
             Some(("echo", "off")) => self.echo.store(false, Ordering::Relaxed),
             Some(("cursor", name)) => {

@@ -5,8 +5,7 @@
 pub mod keyboard;
 
 use alloc::vec::Vec;
-
-use spin::Mutex;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 pub use keyboard::{Key, Keyboard};
 
@@ -15,14 +14,15 @@ use core::time::Duration;
 use crate::{cons, drivers::serial, task};
 use keyboard::{KEYBOARD_HANDLER, KEYBOARD_WAIT};
 
-/// The tasks Ctrl+C kills: the job the shell is waiting for.
-static FOREGROUND: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+/// The process group Ctrl+C interrupts; 0 when the reader of the console is in front.
+static FOREGROUND: AtomicU64 = AtomicU64::new(0);
 
-/// Makes `ids` the foreground job; an empty slice means the shell is in front.
-pub fn set_foreground(ids: &[u64]) {
-    let mut foreground = FOREGROUND.lock();
-    foreground.clear();
-    foreground.extend_from_slice(ids);
+pub fn foreground() -> u64 {
+    FOREGROUND.load(Ordering::Relaxed)
+}
+
+pub fn set_foreground(group: u64) {
+    FOREGROUND.store(group, Ordering::Relaxed);
 }
 
 /// Decodes scancodes, and bytes from the serial port, into keys.
@@ -48,7 +48,7 @@ pub fn spawn_service() {
     });
 }
 
-/// Ctrl+C kills the foreground job instead, if any.
+/// Ctrl+C interrupts the foreground group instead, if any.
 fn deliver(key: Key) {
     if key == Key::Control('c') && interrupt_foreground() {
         return;
@@ -126,15 +126,12 @@ impl SerialDecoder {
     }
 }
 
-/// Kills the foreground job. False if there is none.
+/// Posts `interrupt` to the foreground group. False if no process got it.
 fn interrupt_foreground() -> bool {
-    let job = core::mem::take(&mut *FOREGROUND.lock());
-    if job.is_empty() {
+    let group = foreground();
+    if group == 0 || task::note::post_group(group, "interrupt") == 0 {
         return false;
     }
     cons::write_terminal(format_args!("^C\n"));
-    for id in job {
-        let _ = task::kill(id);
-    }
     true
 }

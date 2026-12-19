@@ -3,12 +3,13 @@ use plane9::{
     env, eprintln,
     error::Error,
     fs::{File, OpenOptions},
+    note,
     path::{Component, PathBuf},
     println, sys,
 };
 
 use crate::{
-    Shell,
+    Shell, console_control, foreground,
     parser::{AndOr, Command, List, RedirectionWrite},
 };
 
@@ -43,8 +44,9 @@ impl Shell {
                 self.status = self.run_and_or(&item.node);
                 continue;
             }
-            match sys::fork() {
+            match sys::fork_group() {
                 Ok(0) => {
+                    self.foreground = false;
                     let status = self.run_and_or(&item.node);
                     sys::exit(status);
                 }
@@ -87,6 +89,8 @@ impl Shell {
         let mut pids = Vec::new();
         let mut input = None; // read end of the previous pipe
         let mut failed = false;
+        // The first stage leads a new group, which Ctrl+C interrupts while it runs.
+        let mut group = None;
 
         for (i, command) in commands.iter().enumerate() {
             let pipe = if i + 1 < commands.len() {
@@ -102,8 +106,14 @@ impl Shell {
                 None
             };
 
-            match sys::fork() {
+            let forked = if self.foreground && group.is_none() {
+                sys::fork_group()
+            } else {
+                sys::fork()
+            };
+            match forked {
                 Ok(0) => {
+                    let _ = note::reset();
                     if let Some(file) = input {
                         move_fd(file, 0);
                     }
@@ -113,7 +123,16 @@ impl Shell {
                     }
                     self.run_child(command);
                 }
-                Ok(pid) => pids.push(pid),
+                Ok(pid) => {
+                    match group {
+                        Some(group) => {
+                            let _ = sys::set_group(pid, group);
+                        }
+                        None if self.foreground => group = Some(pid),
+                        None => {}
+                    }
+                    pids.push(pid);
+                }
                 Err(e) => {
                     eprintln!("sh: fork: {}", e);
                     failed = true;
@@ -128,9 +147,22 @@ impl Shell {
         }
         drop(input);
 
+        let previous = group.map(|group| {
+            let previous = foreground();
+            console_control(&format!("fg {}", group));
+            previous
+        });
         let mut status = 0;
         for pid in pids {
-            status = sys::wait(pid).unwrap_or(1);
+            status = loop {
+                match sys::wait(pid) {
+                    Err(Error::EINTR) => continue,
+                    result => break result.unwrap_or(1),
+                }
+            };
+        }
+        if let Some(previous) = previous {
+            console_control(&format!("fg {}", previous));
         }
         if failed { 1 } else { status }
     }

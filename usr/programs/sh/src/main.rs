@@ -8,7 +8,10 @@ mod lexer;
 mod parser;
 
 use alloc::{format, string::String};
-use plane9::{entry, env, eprintln, fs::OpenOptions, io::Stdin, path::PathBuf, print, sys};
+use plane9::{
+    entry, env, eprintln, error::Error, fs, fs::OpenOptions, io::Stdin, note, path::PathBuf, print,
+    sys,
+};
 
 use crate::{
     lexer::{LexError, lex},
@@ -18,15 +21,39 @@ use crate::{
 entry!(main);
 
 fn main() {
+    let _ = note::notify(on_note);
     let mut shell = Shell::new();
     shell.run();
     sys::exit(shell.status);
 }
 
-fn set_cursor(shape: &str) {
-    if let Ok(ctl) = OpenOptions::new().write(true).open("/dev/consctl") {
-        let _ = ctl.write(format!("cursor {}", shape).as_bytes());
+/// Ctrl+C interrupts the job, not the shell.
+fn on_note(note: &str) {
+    if note != "interrupt" {
+        sys::exit(1);
     }
+}
+
+fn set_cursor(shape: &str) {
+    console_control(&format!("cursor {}", shape));
+}
+
+pub fn console_control(command: &str) {
+    if let Ok(ctl) = OpenOptions::new().write(true).open("/dev/consctl") {
+        let _ = ctl.write(command.as_bytes());
+    }
+}
+
+/// The process group Ctrl+C interrupts, 0 if none.
+pub fn foreground() -> u64 {
+    fs::read_to_string("/dev/consctl")
+        .ok()
+        .and_then(|state| {
+            state
+                .lines()
+                .find_map(|line| line.strip_prefix("fg ")?.parse().ok())
+        })
+        .unwrap_or(0)
 }
 
 pub struct Shell {
@@ -34,6 +61,8 @@ pub struct Shell {
     pub cwd: PathBuf,
     pub should_exit: bool,
     pub status: i32,
+    /// Jobs get the console's Ctrl+C: false in background jobs.
+    pub foreground: bool,
 }
 
 impl Shell {
@@ -44,6 +73,7 @@ impl Shell {
             cwd,
             should_exit: false,
             status: 0,
+            foreground: matches!(foreground(), 0) || sys::getpgrp().ok() == Some(foreground()),
         }
     }
 
@@ -73,6 +103,7 @@ impl Shell {
                     return None;
                 }
                 Ok(_) => {}
+                Err(Error::EINTR) => return None,
                 Err(e) => {
                     eprintln!("sh: error reading line: {}", e);
                     return None;

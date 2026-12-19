@@ -1,4 +1,4 @@
-use abi::rfork_flags::{RFFD, RFPROC};
+use abi::rfork_flags::{RFFD, RFNOTEG, RFPROC};
 use alloc::format;
 
 use crate::{
@@ -82,17 +82,46 @@ pub fn kill(pid: u64) -> Result<()> {
     control(pid, "dead")
 }
 
+pub fn note(pid: u64, note: &str) -> Result<()> {
+    write_proc(pid, "note", note)
+}
+
+pub fn notepg(pid: u64, note: &str) -> Result<()> {
+    write_proc(pid, "notepg", note)
+}
+
+/// Moves process `pid` into `group`: its own id, or a group some process is in.
+pub fn set_group(pid: u64, group: u64) -> Result<()> {
+    control(pid, &format!("group {}", group))
+}
+
+pub fn getpgrp() -> Result<u64> {
+    status_field("group")
+}
+
+fn write_proc(pid: u64, name: &str, text: &str) -> Result<()> {
+    let file = OpenOptions::new()
+        .write(true)
+        .open(format!("/proc/{}/{}", pid, name))?;
+    file.write(text.as_bytes())?;
+    Ok(())
+}
+
 /// Defines the provider type `name`; serve it through the returned channel with `srv::serve`.
 pub fn deffsp(name: &str) -> Result<File> {
     Ok(File::new(raw::deffsp(name)?))
 }
 
 pub fn getpid() -> Result<u64> {
+    status_field("process")
+}
+
+fn status_field(name: &str) -> Result<u64> {
     let status = fs::read_to_string("/proc/self/status")?;
     status
         .lines()
-        .find_map(|line| line.strip_prefix("process "))
-        .and_then(|pid| pid.parse().ok())
+        .find_map(|line| line.strip_prefix(name)?.strip_prefix(' '))
+        .and_then(|value| value.parse().ok())
         .ok_or(Error::EINVAL)
 }
 
@@ -102,4 +131,9 @@ pub fn rfork(flags: u64) -> Result<u64> {
 
 pub fn fork() -> Result<u64> {
     rfork(RFPROC | RFFD)
+}
+
+/// Like `fork`, with the child leading a new note group.
+pub fn fork_group() -> Result<u64> {
+    rfork(RFPROC | RFFD | RFNOTEG)
 }

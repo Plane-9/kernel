@@ -277,6 +277,16 @@ pub fn fsync(fd: u64) -> Result<()> {
     Ok(())
 }
 
+pub fn notify(handler: u64) -> Result<()> {
+    check::<u64>(unsafe { syscall3(sysnum::NOTIFY, handler, 0, 0) })?;
+    Ok(())
+}
+
+pub fn noted(saved: u64) -> ! {
+    unsafe { syscall3(sysnum::NOTED, saved, 0, 0) };
+    exit(-1);
+}
+
 pub fn rfork(flags: u64) -> Result<u64> {
     check(unsafe { syscall3(sysnum::RFORK, flags, 0, 0) })
 }

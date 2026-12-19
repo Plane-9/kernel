@@ -99,6 +99,42 @@ pub fn exit_thread(code: i32) -> ! {
     loop {}
 }
 
+pub fn mmap(len: u64, prot: u64) -> Result<u64> {
+    check(unsafe { syscall3(sysnum::MMAP, len, prot, 0) })
+}
+
+/// Nothing may use the memory afterwards.
+pub unsafe fn munmap(addr: u64, len: u64) -> Result<()> {
+    check::<u64>(unsafe { syscall3(sysnum::MUNMAP, addr, len, 0) })?;
+    Ok(())
+}
+
+pub fn set_tls(addr: u64) -> Result<()> {
+    check::<u64>(unsafe { syscall3(sysnum::TLS, addr, 0, 0) })?;
+    Ok(())
+}
+
+/// Unmaps the memory the calling thread runs on, its stack included, and ends the thread
+/// without touching it again.
+pub unsafe fn munmap_and_exit_thread(addr: u64, len: u64) -> ! {
+    unsafe {
+        core::arch::asm!(
+            "int 0x80",
+            "mov eax, {exit}",
+            "xor edi, edi",
+            "mov esi, {thread}",
+            "int 0x80",
+            "ud2",
+            exit = const sysnum::EXIT,
+            thread = const abi::exit_flags::THREAD,
+            in("rax") sysnum::MUNMAP,
+            in("rdi") addr,
+            in("rsi") len,
+            options(noreturn, nostack),
+        );
+    }
+}
+
 pub fn write(fd: u64, buf: &[u8]) -> Result<usize> {
     write_at(fd, buf, CURRENT_OFFSET)
 }

@@ -12,6 +12,18 @@ pub fn exit(code: i32) -> ! {
     raw::exit(code);
 }
 
+pub use abi::mmap_prot;
+
+/// Maps `len` bytes of zeroed memory, rounded up to pages, with `mmap_prot` permissions.
+pub fn mmap(len: usize, prot: u64) -> Result<*mut u8> {
+    raw::mmap(len as u64, prot).map(|addr| addr as *mut u8)
+}
+
+/// Nothing may use the memory afterwards.
+pub unsafe fn munmap(ptr: *mut u8, len: usize) -> Result<()> {
+    unsafe { raw::munmap(ptr as u64, len as u64) }
+}
+
 pub fn brk(new: u64) -> Result<u64> {
     raw::brk(new)
 }

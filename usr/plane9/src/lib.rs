@@ -20,3 +20,4 @@ pub mod sync;
 pub mod sys;
 #[cfg(feature = "alloc")]
 pub mod thread;
+mod tls;

@@ -16,6 +16,7 @@ unsafe extern "C" {
 
 extern "C" fn rust_start(sp: *const u64) -> ! {
     unsafe { crate::env::init(sp) };
+    crate::tls::init_main();
     let code = unsafe { __plane9_main() };
     crate::sys::exit(code)
 }
@@ -53,10 +54,8 @@ macro_rules! entry {
 #[cfg(feature = "panic_handler")]
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
-    use core::sync::atomic::{AtomicBool, Ordering};
-    static PANICKING: AtomicBool = AtomicBool::new(false);
     // Guard against a panic while printing a panic.
-    if !PANICKING.swap(true, Ordering::SeqCst) {
+    if !crate::tls::panicking().swap(true, core::sync::atomic::Ordering::SeqCst) {
         let _ =
             core::fmt::Write::write_fmt(&mut crate::io::Stderr, format_args!("panic: {info}\n"));
     }

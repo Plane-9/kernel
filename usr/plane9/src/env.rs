@@ -12,6 +12,28 @@ pub(crate) unsafe fn init(sp: *const u64) {
     STACK.store(sp as *mut u64, Ordering::Relaxed);
 }
 
+/// The value the kernel passed for `key`, one of `abi::aux`, after envp.
+pub(crate) fn aux(key: u64) -> Option<u64> {
+    let sp = STACK.load(Ordering::Relaxed);
+    if sp.is_null() {
+        return None;
+    }
+    unsafe {
+        let mut p = sp.add(1 + *sp as usize + 1);
+        while *p != 0 {
+            p = p.add(1);
+        }
+        p = p.add(1);
+        while *p != abi::aux::END {
+            if *p == key {
+                return Some(*p.add(1));
+            }
+            p = p.add(2);
+        }
+    }
+    None
+}
+
 pub fn args() -> Args {
     let sp = STACK.load(Ordering::Relaxed);
     let argc = if sp.is_null() {

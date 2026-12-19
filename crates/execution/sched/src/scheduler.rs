@@ -10,6 +10,8 @@ use alloc::{
 pub type Id = u64;
 pub const IDLE: Id = 0;
 pub const KILLED: i32 = -1;
+/// Notes past this many pending are dropped.
+pub const MAX_NOTES: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -31,6 +33,7 @@ pub struct Task<D> {
     pub state: State,
     pub parent: Option<Id>,
     process: Option<Id>,
+    group: Option<Id>,
     pub name: String,
     /// The code to exit with, set by `kill`; the task exits at its next chance.
     pub killed: Option<i32>,
@@ -43,6 +46,7 @@ impl<D> Task<D> {
             state: State::Ready,
             parent,
             process: None,
+            group: None,
             name: String::from(name),
             killed: None,
             data,
@@ -55,8 +59,36 @@ impl<D> Task<D> {
         self
     }
 
+    /// Puts the process this task starts into `group` instead of a new one.
+    pub fn in_group(mut self, group: Id) -> Self {
+        self.group = Some(group);
+        self
+    }
+
     pub fn process(&self) -> Id {
         self.process.unwrap_or(IDLE)
+    }
+}
+
+/// What a process's tasks have in common besides their resources.
+struct Process {
+    /// Notes posted to a group reach every process in it.
+    group: Id,
+    notes: VecDeque<String>,
+    /// Where the process's tasks start running a note; 0: notes kill the process.
+    handler: u64,
+    /// A task is running the handler, so the next notes wait.
+    noting: bool,
+}
+
+impl Process {
+    fn new(group: Id) -> Self {
+        Self {
+            group,
+            notes: VecDeque::new(),
+            handler: 0,
+            noting: false,
+        }
     }
 }
 
@@ -64,6 +96,7 @@ impl<D> Task<D> {
 pub struct TaskInfo {
     pub id: Id,
     pub process: Id,
+    pub group: Id,
     pub parent: Option<Id>,
     pub name: String,
     pub state: State,
@@ -77,6 +110,7 @@ pub struct Switch {
 
 pub struct Scheduler<D> {
     tasks: BTreeMap<Id, Box<Task<D>>>,
+    processes: BTreeMap<Id, Process>,
     current: Id,
     ready: VecDeque<Id>,
     /// child -> (parent, code), until the parent waits for it.
@@ -92,8 +126,11 @@ impl<D> Scheduler<D> {
         task.state = State::Running;
         let mut tasks = BTreeMap::new();
         tasks.insert(IDLE, Box::new(task));
+        let mut processes = BTreeMap::new();
+        processes.insert(IDLE, Process::new(IDLE));
         Self {
             tasks,
+            processes,
             current: IDLE,
             ready: VecDeque::new(),
             exits: BTreeMap::new(),
@@ -127,6 +164,10 @@ impl<D> Scheduler<D> {
         Some(TaskInfo {
             id,
             process: t.process(),
+            group: self
+                .processes
+                .get(&t.process())
+                .map_or(t.process(), |p| p.group),
             parent: t.parent,
             name: t.name.clone(),
             state: t.state,
@@ -136,7 +177,10 @@ impl<D> Scheduler<D> {
     pub fn insert(&mut self, mut task: Box<Task<D>>) -> Id {
         let id = self.next_id;
         self.next_id += 1;
-        task.process.get_or_insert(id);
+        if *task.process.get_or_insert(id) == id {
+            self.processes
+                .insert(id, Process::new(task.group.unwrap_or(id)));
+        }
         self.tasks.insert(id, task);
         self.ready.push_back(id);
         // `wake` runs in IRQs and must never allocate.
@@ -222,7 +266,112 @@ impl<D> Scheduler<D> {
             .filter(|(_, t)| t.state == State::Dead)
             .map(|(&id, _)| id)
             .collect();
-        dead.iter().filter_map(|id| self.tasks.remove(id)).collect()
+        let dead: Vec<_> = dead.iter().filter_map(|id| self.tasks.remove(id)).collect();
+        let tasks = &self.tasks;
+        self.processes
+            .retain(|&process, _| tasks.values().any(|t| t.process() == process));
+        dead
+    }
+
+    pub fn group_of(&self, process: Id) -> Option<Id> {
+        self.processes.get(&process).map(|p| p.group)
+    }
+
+    /// Moves `process` into `group`: its own id, or a group some process is already in.
+    pub fn set_group(&mut self, process: Id, group: Id) -> Result<(), KillError> {
+        let exists = group == process || self.processes.values().any(|p| p.group == group);
+        if process == IDLE || group == IDLE || !exists {
+            return Err(KillError::Protected);
+        }
+        self.processes
+            .get_mut(&process)
+            .ok_or(KillError::NotFound)?
+            .group = group;
+        Ok(())
+    }
+
+    pub fn handler(&self, process: Id) -> u64 {
+        self.processes.get(&process).map_or(0, |p| p.handler)
+    }
+
+    pub fn set_handler(&mut self, process: Id, handler: u64) {
+        if let Some(p) = self.processes.get_mut(&process) {
+            p.handler = handler;
+        }
+    }
+
+    /// Gives `note` to `process`, waking one of its blocked tasks to run the handler.
+    /// Without a handler the note kills the process instead.
+    pub fn post(&mut self, process: Id, note: &str) -> Result<(), KillError> {
+        if process == IDLE {
+            return Err(KillError::Protected);
+        }
+        let p = self
+            .processes
+            .get_mut(&process)
+            .ok_or(KillError::NotFound)?;
+        if p.handler == 0 {
+            self.flag(process, None, KILLED);
+            return Ok(());
+        }
+        if p.notes.len() < MAX_NOTES {
+            p.notes.push_back(String::from(note));
+        }
+        let blocked = self
+            .tasks
+            .iter_mut()
+            .find(|(_, t)| t.process() == process && t.state == State::Blocked);
+        if let Some((&id, task)) = blocked {
+            task.state = State::Ready;
+            self.ready.push_back(id);
+        }
+        Ok(())
+    }
+
+    pub fn post_group(&mut self, group: Id, note: &str) -> usize {
+        let members: Vec<Id> = self
+            .processes
+            .iter()
+            .filter(|(_, p)| p.group == group)
+            .map(|(&id, _)| id)
+            .collect();
+        members
+            .iter()
+            .filter(|&&process| self.post(process, note).is_ok())
+            .count()
+    }
+
+    /// The next note for task `id` to run, with the handler to run it on.
+    pub fn take_note(&mut self, id: Id) -> Option<(u64, String)> {
+        let process = self.tasks.get(&id)?.process();
+        let p = self.processes.get_mut(&process)?;
+        if p.noting || p.handler == 0 {
+            return None;
+        }
+        let note = p.notes.pop_front()?;
+        p.noting = true;
+        Some((p.handler, note))
+    }
+
+    /// The handler of `id`'s process is done with its note.
+    pub fn noted(&mut self, id: Id) {
+        if let Some(t) = self.tasks.get(&id)
+            && let Some(p) = self.processes.get_mut(&t.process())
+        {
+            p.noting = false;
+        }
+    }
+
+    /// Whether task `id` should stop waiting: it was killed, or a note waits to be run.
+    pub fn interrupted(&self, id: Id) -> bool {
+        let Some(t) = self.tasks.get(&id) else {
+            return false;
+        };
+        t.killed.is_some()
+            || self
+                .processes
+                .get(&t.process())
+                .is_some_and(|p| p.handler != 0 && !p.noting && !p.notes.is_empty())
     }
 
     pub fn record_exit(&mut self, id: Id, code: i32) {
@@ -340,6 +489,34 @@ mod tests {
         s.kill_others(other, 3);
         assert_eq!(s.get(sibling).unwrap().killed, Some(3));
         assert_eq!(s.get(other).unwrap().killed, None);
+    }
+
+    #[test]
+    fn notes_reach_groups_and_wait_for_the_handler() {
+        let mut s = new_scheduler();
+        let shell = spawn(&mut s, "sh");
+        let job = s.insert(Box::new(Task::new("job", Some(shell), ()).in_group(shell)));
+        let other = spawn(&mut s, "other");
+        assert_eq!(s.group_of(job), Some(shell));
+        assert_eq!(s.set_group(job, 99), Err(KillError::Protected));
+        s.set_group(job, job).unwrap();
+
+        s.set_handler(job, 0x1000);
+        assert_eq!(s.post_group(job, "interrupt"), 1);
+        assert!(s.interrupted(job));
+        assert_eq!(s.take_note(job), Some((0x1000, String::from("interrupt"))));
+        s.post(job, "second").unwrap();
+        assert!(!s.interrupted(job));
+        assert_eq!(s.take_note(job), None);
+        s.noted(job);
+        assert_eq!(
+            s.take_note(job).map(|(_, note)| note),
+            Some(String::from("second"))
+        );
+
+        s.post(other, "interrupt").unwrap();
+        assert_eq!(s.get(other).unwrap().killed, Some(KILLED));
+        assert_eq!(s.get(shell).unwrap().killed, None);
     }
 
     #[test]

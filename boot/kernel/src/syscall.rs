@@ -3,7 +3,7 @@ use core::time::Duration;
 use abi::{
     CURRENT_OFFSET, DirEntry, NAME_MAX, Stat, StatChanges as RawChanges,
     errno::*,
-    exit_flags, futex_ops, kind, open_flags as of,
+    exit_flags, futex_ops, kind, mmap_prot, open_flags as of,
     rfork_flags::{RFFD, RFMEM, RFNOTEG, RFNS, RFPROC},
     setstat, sysnum,
 };
@@ -11,7 +11,7 @@ use alloc::{string::ToString, sync::Arc, vec::Vec};
 use fsp::{AttachSpec, FileSystemError, Metadata, NodeData, NodeKind, Permissions, StatChanges};
 use memory::space::{USER_BASE, USER_END};
 use vfs::{Node, Path};
-use x86_64::instructions::interrupts;
+use x86_64::{instructions::interrupts, structures::paging::PageTableFlags};
 
 use crate::{
     arch::syscall::TrapFrame,
@@ -60,6 +60,8 @@ pub extern "C" fn dispatch(regs: &mut TrapFrame) {
         sysnum::SETSTAT => sys_setstat(regs[0], regs[1], regs[2]),
         sysnum::FUTEX => sys_futex(regs[0], regs[1], regs[2], regs[3]),
         sysnum::NOTIFY => sys_notify(regs[0]),
+        sysnum::MMAP => sys_mmap(regs[0], regs[1]),
+        sysnum::MUNMAP => sys_munmap(regs[0], regs[1]),
         _ => Err(ENOSYS),
     };
     regs.rax = match res {
@@ -572,6 +574,29 @@ fn sys_deffsp(name_ptr: u64, name_len: u64) -> SysResult {
     let name = core::str::from_utf8(&bytes).map_err(|_| EINVAL)?;
     let file = File::serve(name).map_err(errno)?;
     Ok(task::fds().lock().insert(file) as u64)
+}
+
+fn sys_mmap(len: u64, prot: u64) -> SysResult {
+    if prot & !(mmap_prot::READ | mmap_prot::WRITE | mmap_prot::EXEC) != 0 {
+        return Err(EINVAL);
+    }
+    let mut flags = PageTableFlags::empty();
+    match (prot & mmap_prot::WRITE != 0, prot & mmap_prot::EXEC != 0) {
+        (true, true) => return Err(EINVAL),
+        (true, false) => flags |= PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE,
+        (false, false) => flags |= PageTableFlags::NO_EXECUTE,
+        (false, true) => {}
+    }
+    let space = task::space().ok_or(EINVAL)?;
+    space.mmap(len, flags).ok_or(ENOMEM)
+}
+
+fn sys_munmap(addr: u64, len: u64) -> SysResult {
+    let space = task::space().ok_or(EINVAL)?;
+    if !space.munmap(addr, len) {
+        return Err(EINVAL);
+    }
+    Ok(0)
 }
 
 fn sys_futex(addr: u64, op: u64, value: u64, timeout_ns: u64) -> SysResult {

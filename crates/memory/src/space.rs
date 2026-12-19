@@ -1,4 +1,4 @@
-use alloc::vec::Vec;
+use alloc::{collections::BTreeMap, vec::Vec};
 use spin::Mutex;
 use x86_64::{
     VirtAddr,
@@ -14,6 +14,10 @@ use crate::with;
 pub const USER_SLOT: usize = 1; // 0x0000_0080_0000_0000..0x0000_0100_0000_0000
 pub const USER_BASE: u64 = (USER_SLOT as u64) << 39;
 pub const USER_END: u64 = USER_BASE + (1 << 39);
+/// MMAP places mappings from here up; below it are the image and the heap.
+pub const MAP_BASE: u64 = USER_BASE + (1 << 38);
+const PAGE: u64 = 4096;
+
 #[derive(Clone, Copy)]
 struct Heap {
     start: u64,
@@ -22,9 +26,51 @@ struct Heap {
     limit: u64,
 }
 
+/// Where MMAP may place mappings, and the ones it made, by start address.
+#[derive(Clone, Default)]
+struct Mappings {
+    start: u64,
+    end: u64,
+    regions: BTreeMap<u64, u64>,
+}
+
+impl Mappings {
+    /// The lowest free range of `len` bytes, an unmapped page away from its neighbours.
+    fn find(&self, len: u64) -> Option<u64> {
+        let mut candidate = self.start;
+        for (&start, &end) in &self.regions {
+            if candidate.checked_add(len)?.checked_add(PAGE)? <= start {
+                break;
+            }
+            candidate = candidate.max(end.checked_add(PAGE)?);
+        }
+        (candidate.checked_add(len)? <= self.end).then_some(candidate)
+    }
+
+    /// Forgets [start, end), splitting the regions it cuts.
+    fn remove(&mut self, start: u64, end: u64) {
+        let cut: Vec<(u64, u64)> = self
+            .regions
+            .range(..end)
+            .filter(|&(_, &e)| e > start)
+            .map(|(&s, &e)| (s, e))
+            .collect();
+        for (s, e) in cut {
+            self.regions.remove(&s);
+            if s < start {
+                self.regions.insert(s, start);
+            }
+            if e > end {
+                self.regions.insert(end, e);
+            }
+        }
+    }
+}
+
 pub struct AddressSpace {
     pml4: PhysFrame,
     heap: Mutex<Heap>,
+    mappings: Mutex<Mappings>,
 }
 
 impl AddressSpace {
@@ -49,6 +95,7 @@ impl AddressSpace {
                     mapped_end: 0,
                     limit: 0,
                 }),
+                mappings: Mutex::new(Mappings::default()),
             })
         })
     }
@@ -224,6 +271,69 @@ impl AddressSpace {
         Some(new)
     }
 
+    pub fn set_mappings(&self, start: u64, end: u64) {
+        *self.mappings.lock() = Mappings {
+            start,
+            end,
+            regions: BTreeMap::new(),
+        };
+    }
+
+    /// Maps `len` bytes of zeroed pages where nothing else is; returns their address.
+    pub fn mmap(&self, len: u64, flags: PageTableFlags) -> Option<u64> {
+        let len = len.checked_add(PAGE - 1)? & !(PAGE - 1);
+        if len == 0 {
+            return None;
+        }
+        let mut mappings = self.mappings.lock();
+        let start = mappings.find(len)?;
+        mappings.regions.insert(start, start + len);
+        for addr in (start..start + len).step_by(PAGE as usize) {
+            if self
+                .map(Page::containing_address(VirtAddr::new(addr)), flags)
+                .is_err()
+            {
+                self.unmap_range(start, addr);
+                mappings.regions.remove(&start);
+                return None;
+            }
+        }
+        Some(start)
+    }
+
+    /// Unmaps what MMAP mapped in [start, start+len). False if the range is not
+    /// page-aligned or reaches outside where MMAP places mappings.
+    pub fn munmap(&self, start: u64, len: u64) -> bool {
+        let Some(end) = len
+            .checked_add(PAGE - 1)
+            .map(|len| len & !(PAGE - 1))
+            .and_then(|len| start.checked_add(len))
+        else {
+            return false;
+        };
+        let mut mappings = self.mappings.lock();
+        if start % PAGE != 0 || start < mappings.start || end > mappings.end {
+            return false;
+        }
+        mappings.remove(start, end);
+        self.unmap_range(start, end);
+        true
+    }
+
+    fn unmap_range(&self, start: u64, end: u64) {
+        with(|m| {
+            let table = unsafe { &mut *m.phys_to_virt(self.pml4).as_mut_ptr() };
+            let mut mapper = unsafe { OffsetPageTable::new(table, m.offset) };
+            for addr in (start..end).step_by(PAGE as usize) {
+                let page = Page::<Size4KiB>::containing_address(VirtAddr::new(addr));
+                if let Ok((frame, flush)) = mapper.unmap(page) {
+                    flush.flush();
+                    unsafe { m.frames.deallocate_frame(frame) };
+                }
+            }
+        })
+    }
+
     fn user_pages(&self) -> Option<Vec<(u64, PhysFrame, PageTableFlags)>> {
         with(|m| {
             let offset = m.offset;
@@ -271,6 +381,7 @@ impl AddressSpace {
             }
         }
         *child.heap.lock() = *self.heap.lock();
+        *child.mappings.lock() = self.mappings.lock().clone();
         Some(child)
     }
 }
@@ -338,3 +449,39 @@ impl Drop for AddressSpace {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mappings(regions: &[(u64, u64)]) -> Mappings {
+        Mappings {
+            start: 0x10000,
+            end: 0x20000,
+            regions: regions.iter().copied().collect(),
+        }
+    }
+
+    #[test]
+    fn mappings_keep_a_page_apart() {
+        let m = mappings(&[(0x10000, 0x12000)]);
+        assert_eq!(m.find(0x1000), Some(0x13000));
+        let m = mappings(&[(0x10000, 0x11000), (0x14000, 0x15000)]);
+        assert_eq!(m.find(0x1000), Some(0x12000));
+        assert_eq!(m.find(0x2000), Some(0x16000));
+    }
+
+    #[test]
+    fn mappings_stay_in_their_range() {
+        assert_eq!(mappings(&[]).find(0x10000), Some(0x10000));
+        assert_eq!(mappings(&[]).find(0x11000), None);
+        assert_eq!(mappings(&[(0x10000, 0x1f000)]).find(0x1000), None);
+    }
+
+    #[test]
+    fn unmapping_splits_regions() {
+        let mut m = mappings(&[(0x10000, 0x14000), (0x16000, 0x18000)]);
+        m.remove(0x11000, 0x17000);
+        let left: Vec<_> = m.regions.into_iter().collect();
+        assert_eq!(left, [(0x10000, 0x11000), (0x17000, 0x18000)]);
+    }
+}

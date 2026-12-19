@@ -12,7 +12,7 @@ use crate::{
     fs,
     task::{self, FdTable},
 };
-use memory::space::{AddressSpace, USER_BASE, USER_END};
+use memory::space::{AddressSpace, MAP_BASE, USER_BASE, USER_END};
 
 pub const USER_STACK_PAGES: u64 = 16;
 pub const USER_STACK_TOP: u64 = USER_END; // exclusive, 16-byte aligned
@@ -113,8 +113,8 @@ fn segment_flags(seg: &galadriel::Segment<'_>) -> Result<PageTableFlags, ExecErr
 
 fn configure_space(space: &AddressSpace, elf: &galadriel::ProcessedElf) -> Result<(), ExecError> {
     for seg in &elf.segments {
-        // Segments must sit inside the user slot and leave room for the heap guard and stack.
-        if seg.page_start() < USER_BASE || seg.page_end() > STACK_BOTTOM - GUARD {
+        // Segments must sit below the mappings, leaving room for the heap.
+        if seg.page_start() < USER_BASE || seg.page_end() > MAP_BASE - GUARD {
             return Err(ExecError::OutsideUserWindow);
         }
         segment_flags(seg)?;
@@ -139,8 +139,9 @@ fn configure_space(space: &AddressSpace, elf: &galadriel::ProcessedElf) -> Resul
             .map_err(ExecError::Map)?;
     }
 
-    // Heap grows up from the end of the image, stopping short of the stack.
-    space.set_heap(elf.image_end, STACK_BOTTOM - GUARD);
+    // Heap grows up from the end of the image, stopping short of the mappings.
+    space.set_heap(elf.image_end, MAP_BASE - GUARD);
+    space.set_mappings(MAP_BASE, STACK_BOTTOM - GUARD);
 
     Ok(())
 }

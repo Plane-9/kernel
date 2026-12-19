@@ -36,9 +36,10 @@ pub mod sysnum {
     pub const DEFFSP: u64 = 22;
     /// FSYNC(fd)
     pub const FSYNC: u64 = 23;
-    /// RESERVED
+    /// MMAP(len, prot) -> addr: maps `len` bytes of zeroed memory, rounded up to pages,
+    /// with `mmap_prot` permissions
     pub const MMAP: u64 = 24;
-    /// RESERVED
+    /// MUNMAP(addr, len): unmaps the pages of [addr, addr+len) that MMAP mapped
     pub const MUNMAP: u64 = 25;
     /// RFORK(flags, stack) -> pid; `stack` is where an RFMEM child starts
     pub const RFORK: u64 = 26;
@@ -103,6 +104,13 @@ pub mod open_flags {
 pub mod futex_ops {
     pub const WAIT: u64 = 0;
     pub const WAKE: u64 = 1;
+}
+
+pub mod mmap_prot {
+    pub const READ: u64 = 1;
+    pub const WRITE: u64 = 2;
+    /// Not with WRITE
+    pub const EXEC: u64 = 4;
 }
 
 pub mod exit_flags {

@@ -4,7 +4,7 @@ use abi::{
     CURRENT_OFFSET, DirEntry, NAME_MAX, Stat, StatChanges as RawChanges,
     errno::*,
     exit_flags, futex_ops, kind, open_flags as of,
-    rfork_flags::{RFFD, RFMEM, RFNS, RFPROC},
+    rfork_flags::{RFFD, RFMEM, RFNOTEG, RFNS, RFPROC},
     setstat, sysnum,
 };
 use alloc::{string::ToString, sync::Arc, vec::Vec};
@@ -23,6 +23,14 @@ type SysResult = Result<u64, i64>;
 
 pub extern "C" fn dispatch(regs: &mut TrapFrame) {
     interrupts::enable();
+    if regs.rax == sysnum::NOTED {
+        // Restores the registers saved when the handler started, rax included.
+        if let Err(e) = sys_noted(regs[0], regs) {
+            regs.rax = (-e) as u64;
+        }
+        task::note::return_to_user(regs);
+        return;
+    }
     let res: SysResult = match regs.rax {
         sysnum::EXIT => sys_exit(regs[0], regs[1]),
         sysnum::WRITE => sys_write(regs[0], regs[1], regs[2], regs[3]),
@@ -51,15 +59,14 @@ pub extern "C" fn dispatch(regs: &mut TrapFrame) {
         sysnum::FSYNC => sys_fsync(regs[0]),
         sysnum::SETSTAT => sys_setstat(regs[0], regs[1], regs[2]),
         sysnum::FUTEX => sys_futex(regs[0], regs[1], regs[2], regs[3]),
+        sysnum::NOTIFY => sys_notify(regs[0]),
         _ => Err(ENOSYS),
     };
-    if task::killed() {
-        task::exit_killed();
-    }
     regs.rax = match res {
         Ok(v) => v,
         Err(e) => (-e) as u64,
     };
+    task::note::return_to_user(regs);
 }
 
 fn sys_exit(code: u64, flags: u64) -> SysResult {
@@ -288,6 +295,8 @@ fn sys_exec(
     drop(old_space);
 
     frame.replace_user_context(entry_point, stack_pointer);
+    // The old program's handler is gone with its memory.
+    task::note::set_handler(0);
     Ok(0)
 }
 
@@ -513,7 +522,45 @@ fn sys_yield() -> SysResult {
 
 fn sys_sleep(ms: u64) -> SysResult {
     task::sleep(Duration::from_millis(ms));
+    if task::interrupted() {
+        return Err(EINTR);
+    }
     Ok(0)
+}
+
+fn sys_notify(handler: u64) -> SysResult {
+    if handler >= USER_END || (handler != 0 && handler < USER_BASE) {
+        return Err(EINVAL);
+    }
+    task::note::set_handler(handler);
+    Ok(0)
+}
+
+/// Flags user code may set: carry, parity, adjust, zero, sign, direction and overflow.
+const USER_FLAGS: u64 = 0xcd5;
+/// Interrupts on, and the bit that is always set.
+const REQUIRED_FLAGS: u64 = 0x202;
+
+fn sys_noted(saved_at: u64, frame: &mut TrapFrame) -> Result<(), i64> {
+    let bytes = copy_user_bytes(saved_at, size_of::<TrapFrame>() as u64)?;
+    let mut saved = TrapFrame::default();
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            bytes.as_ptr(),
+            &mut saved as *mut TrapFrame as *mut u8,
+            bytes.len(),
+        );
+    }
+    // Returning to these must not leave user mode or fault in the kernel.
+    if saved.rip >= USER_END || saved.rsp > USER_END {
+        return Err(EINVAL);
+    }
+    saved.cs = frame.cs;
+    saved.ss = frame.ss;
+    saved.rflags = saved.rflags & USER_FLAGS | REQUIRED_FLAGS;
+    *frame = saved;
+    task::note::noted();
+    Ok(())
 }
 
 fn sys_deffsp(name_ptr: u64, name_len: u64) -> SysResult {
@@ -545,7 +592,7 @@ fn sys_futex(addr: u64, op: u64, value: u64, timeout_ns: u64) -> SysResult {
                 Ok(()) => Ok(0),
                 Err(task::futex::WaitError::Changed) => Err(EAGAIN),
                 Err(task::futex::WaitError::TimedOut) => Err(ETIMEDOUT),
-                Err(task::futex::WaitError::Killed) => Err(EINTR),
+                Err(task::futex::WaitError::Interrupted) => Err(EINTR),
             }
         }
         futex_ops::WAKE => Ok(task::futex::wake(key, value as usize) as u64),
@@ -558,7 +605,7 @@ fn sys_fsync(_fd: u64) -> SysResult {
 }
 
 fn sys_rfork(flags: u64, stack: u64, frame: &TrapFrame) -> SysResult {
-    if flags & RFPROC == 0 || flags & !(RFPROC | RFFD | RFNS | RFMEM) != 0 {
+    if flags & RFPROC == 0 || flags & !(RFPROC | RFFD | RFNS | RFMEM | RFNOTEG) != 0 {
         return Err(EINVAL);
     }
     let space = task::space().ok_or(EINVAL)?;
@@ -566,7 +613,11 @@ fn sys_rfork(flags: u64, stack: u64, frame: &TrapFrame) -> SysResult {
     child.rax = 0;
     if flags & RFMEM != 0 {
         // A thread shares everything, but cannot share the parent's stack.
-        if flags & (RFFD | RFNS) != 0 || stack % 16 != 0 || stack < USER_BASE || stack > USER_END {
+        if flags & (RFFD | RFNS | RFNOTEG) != 0
+            || stack % 16 != 0
+            || stack < USER_BASE
+            || stack > USER_END
+        {
             return Err(EINVAL);
         }
         child.rsp = stack;
@@ -578,7 +629,7 @@ fn sys_rfork(flags: u64, stack: u64, frame: &TrapFrame) -> SysResult {
         ns: flags & RFNS == 0,
         cwd: false,
     };
-    task::fork_current(child_space, share, &child).ok_or(ENOMEM)
+    task::fork_current(child_space, share, flags & RFNOTEG != 0, &child).ok_or(ENOMEM)
 }
 
 fn check(ptr: u64, len: u64, write: bool) -> Result<(), i64> {

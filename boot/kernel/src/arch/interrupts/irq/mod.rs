@@ -6,7 +6,7 @@
 
 use x86_64::structures::idt::InterruptDescriptorTable;
 
-use crate::drivers::{pit, ps2_keyboard};
+use crate::drivers::ps2_keyboard;
 
 /// First IDT vector used for hardware IRQs; vectors below it are CPU exceptions.
 pub const IRQ_BASE: u8 = 32;
@@ -27,6 +27,7 @@ impl Irq {
 }
 
 pub(super) fn register_handlers(idt: &mut InterruptDescriptorTable) {
-    idt[Irq::Timer.vector()].set_handler_fn(pit::handler);
+    let timer = crate::arch::syscall::timer_entry as *const () as u64;
+    unsafe { idt[Irq::Timer.vector()].set_handler_addr(x86_64::VirtAddr::new(timer)) };
     idt[Irq::Keyboard.vector()].set_handler_fn(ps2_keyboard::handler);
 }

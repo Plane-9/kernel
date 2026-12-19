@@ -15,7 +15,8 @@ pub enum WaitError {
     /// The word no longer held the expected value.
     Changed,
     TimedOut,
-    Killed,
+    /// Killed, or a note waits to be run.
+    Interrupted,
 }
 
 /// Only locked with interrupts off.
@@ -42,8 +43,8 @@ fn wait_with_interrupts_off(
     holds: impl FnOnce() -> bool,
     deadline: Option<u64>,
 ) -> Result<(), WaitError> {
-    if super::killed() {
-        return Err(WaitError::Killed);
+    if super::interrupted() {
+        return Err(WaitError::Interrupted);
     }
     let me = super::current();
     {
@@ -60,8 +61,8 @@ fn wait_with_interrupts_off(
 
     if !forget(key, me) {
         Ok(())
-    } else if super::killed() {
-        Err(WaitError::Killed)
+    } else if super::interrupted() {
+        Err(WaitError::Interrupted)
     } else if deadline.is_some_and(|deadline| time::ticks() >= deadline) {
         Err(WaitError::TimedOut)
     } else {

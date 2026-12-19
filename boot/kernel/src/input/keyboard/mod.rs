@@ -9,7 +9,7 @@ use x86_64::instructions::interrupts::without_interrupts;
 
 use crate::{
     input::keyboard::abnt2::Abnt2,
-    task::{Killed, WaitQueue},
+    task::{Interrupted, WaitQueue},
 };
 
 pub const KEYBOARD_BUFF_SIZE: usize = 16;
@@ -215,7 +215,7 @@ impl Keyboard {
     }
 
     /// Blocks the current task until the input service hands over a key.
-    pub fn wait_for_key() -> Result<Key, Killed> {
+    pub fn wait_for_key() -> Result<Key, Interrupted> {
         KEYS_WAIT.wait_until(|| KEYS.lock().pop_front())
     }
 

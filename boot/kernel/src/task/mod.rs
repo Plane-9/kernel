@@ -20,6 +20,7 @@ use x86_64::{
 };
 
 pub mod futex;
+pub mod note;
 mod sleep;
 mod switch;
 
@@ -111,13 +112,9 @@ pub fn exit_killed() -> ! {
     exit_with(with(|s| s.current_task().killed).unwrap_or(KILLED))
 }
 
-/// For interrupts that came from user mode: user code holds no kernel locks, so a killed
-/// task can exit right there, even one that never makes a syscall.
-pub fn exit_if_killed() {
-    if killed() {
-        interrupts::enable();
-        exit_killed();
-    }
+/// Whether a wait should stop: the task was killed, or its process has a note to run.
+pub fn interrupted() -> bool {
+    with(|s| s.interrupted(s.current()))
 }
 
 pub fn yield_now() {
@@ -209,9 +206,17 @@ extern "C" fn task_entry() -> ! {
     exit();
 }
 
+enum Start {
+    Thread(u64),
+    /// A new process: in the creator's group, or a group of its own.
+    Process {
+        new_group: bool,
+    },
+}
+
 fn insert_task(
     name: &str,
-    process: Option<u64>,
+    start: Start,
     res: Resources,
     space: Option<Arc<AddressSpace>>,
     entry: Option<Box<dyn FnOnce() + Send>>,
@@ -226,15 +231,20 @@ fn insert_task(
         res,
     };
     let mut task = Task::new(name, Some(current()), hw);
-    if let Some(process) = process {
-        task = task.joining(process);
-    }
+    let group = with(|s| s.group_of(s.current_task().process()));
+    task = match (start, group) {
+        (Start::Thread(process), _) => task.joining(process),
+        // The kernel's children each lead their own group.
+        (Start::Process { new_group: false }, Some(group)) if group != IDLE => task.in_group(group),
+        (Start::Process { .. }, _) => task,
+    };
     let task = Box::try_new(task).ok()?;
     Some(with(|s| s.insert(task)))
 }
 
 fn spawn_task(name: &str, res: Resources, f: impl FnOnce() + Send + 'static) -> u64 {
-    insert_task(name, None, res, None, Some(Box::new(f)), new_stack()).expect("out of memory")
+    let start = Start::Process { new_group: true };
+    insert_task(name, start, res, None, Some(Box::new(f)), new_stack()).expect("out of memory")
 }
 
 pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> u64 {
@@ -257,7 +267,7 @@ pub fn spawn_user_with_fds(
 ) -> Option<u64> {
     insert_task(
         name,
-        None,
+        Start::Process { new_group: false },
         resources().with_fds(fds),
         Some(space),
         None,
@@ -265,10 +275,19 @@ pub fn spawn_user_with_fds(
     )
 }
 
-pub fn fork_current(space: Arc<AddressSpace>, share: Share, frame: &TrapFrame) -> Option<u64> {
+pub fn fork_current(
+    space: Arc<AddressSpace>,
+    share: Share,
+    new_group: bool,
+    frame: &TrapFrame,
+) -> Option<u64> {
     let res = resources().fork(share);
     let name = info(current())?.name;
-    insert_task(&name, None, res, Some(space), None, new_user_stack(frame)?)
+    let start = Start::Process { new_group };
+    let id = insert_task(&name, start, res, Some(space), None, new_user_stack(frame)?)?;
+    // The child's memory is a copy, so the handler is still there.
+    with(|s| s.set_handler(id, s.handler(s.current_task().process())));
+    Some(id)
 }
 
 /// A new thread of the current process: it shares everything but its registers.
@@ -276,7 +295,7 @@ pub fn spawn_thread(frame: &TrapFrame) -> Option<u64> {
     let me = info(current())?;
     insert_task(
         &me.name,
-        Some(me.process),
+        Start::Thread(me.process),
         resources(),
         space(),
         None,
@@ -474,10 +493,10 @@ fn detach_current_space() -> Option<Arc<AddressSpace>> {
 }
 
 #[derive(Debug)]
-pub struct Killed;
+pub struct Interrupted;
 
-impl From<Killed> for FileSystemError {
-    fn from(_: Killed) -> Self {
+impl From<Interrupted> for FileSystemError {
+    fn from(_: Interrupted) -> Self {
         FileSystemError::Interrupted
     }
 }
@@ -493,17 +512,17 @@ impl WaitQueue {
         }
     }
 
-    /// Blocks until `poll` returns Some, or the task is killed; interrupts stay off between
-    /// checking and blocking.
-    pub fn wait_until<T>(&self, mut poll: impl FnMut() -> Option<T>) -> Result<T, Killed> {
+    /// Blocks until `poll` returns Some, or the task is killed or has a note to run;
+    /// interrupts stay off between checking and blocking.
+    pub fn wait_until<T>(&self, mut poll: impl FnMut() -> Option<T>) -> Result<T, Interrupted> {
         let enabled = interrupts::are_enabled();
         interrupts::disable();
         let value = loop {
             if let Some(value) = poll() {
                 break Ok(value);
             }
-            if killed() {
-                break Err(Killed);
+            if interrupted() {
+                break Err(Interrupted);
             }
             self.waiters.lock().push_back(current());
             block();

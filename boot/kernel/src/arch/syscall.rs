@@ -106,6 +106,24 @@ pub extern "C" fn entry() {
     )
 }
 
+/// The timer IRQ, with the same frame as a syscall so it can send user code to a note handler.
+#[unsafe(naked)]
+pub extern "C" fn timer_entry() {
+    core::arch::naked_asm!(
+        "push rax", "push rcx", "push rdx", "push rsi", "push rdi",
+        "push r8", "push r9", "push r10", "push r11",
+        "push rbx", "push rbp", "push r12", "push r13", "push r14", "push r15",
+        "cld",
+        "mov rdi, rsp",
+        "call {timer}",
+        "pop r15", "pop r14", "pop r13", "pop r12", "pop rbp", "pop rbx",
+        "pop r11", "pop r10", "pop r9", "pop r8",
+        "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rax",
+        "iretq",
+        timer = sym crate::drivers::pit::handler,
+    )
+}
+
 /// `switch` returns here with RSP pointing at a new task's TrapFrame.
 #[unsafe(naked)]
 pub unsafe extern "C" fn return_to_user() {

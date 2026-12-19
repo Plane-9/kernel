@@ -39,6 +39,10 @@ enum Entry {
     /// `/proc/<pid>/wait/<child>`: reading it blocks until the child exits.
     Wait(u64, u64),
     User(u64),
+    /// Writing to it posts a note to the process.
+    Note(u64),
+    /// Writing to it posts a note to every process in the group.
+    NotePg(u64),
 }
 
 const PID_SHIFT: u32 = 32;
@@ -62,6 +66,8 @@ impl Entry {
             Entry::WaitDir(pid) => (pid, 9, 0),
             Entry::Wait(pid, child) => (pid, 10, child),
             Entry::User(pid) => (pid, 11, 0),
+            Entry::Note(pid) => (pid, 12, 0),
+            Entry::NotePg(pid) => (pid, 13, 0),
         };
         NodeId(((pid + 1) << PID_SHIFT) | (kind << KIND_SHIFT) | (index & INDEX_MASK))
     }
@@ -91,6 +97,8 @@ impl Entry {
             9 => Entry::WaitDir(pid),
             10 => Entry::Wait(pid, index as u64),
             11 => Entry::User(pid),
+            12 => Entry::Note(pid),
+            13 => Entry::NotePg(pid),
             _ => return Err(FileSystemError::Stale),
         })
     }
@@ -109,7 +117,9 @@ impl Entry {
             | Entry::Parent(pid)
             | Entry::WaitDir(pid)
             | Entry::Wait(pid, _)
-            | Entry::User(pid) => Some(pid),
+            | Entry::User(pid)
+            | Entry::Note(pid)
+            | Entry::NotePg(pid) => Some(pid),
         }
     }
 
@@ -126,7 +136,9 @@ impl Entry {
             | Entry::Rule(..)
             | Entry::Cwd(_)
             | Entry::Wait(..)
-            | Entry::User(_) => NodeKind::File,
+            | Entry::User(_)
+            | Entry::Note(_)
+            | Entry::NotePg(_) => NodeKind::File,
         }
     }
 }
@@ -141,6 +153,8 @@ const PROC_FILES: &[(&str, fn(u64) -> Entry)] = &[
     ("parent", Entry::Parent),
     ("wait", Entry::WaitDir),
     ("user", Entry::User),
+    ("note", Entry::Note),
+    ("notepg", Entry::NotePg),
 ];
 
 /// The task behind `pid`, if it still runs.
@@ -183,9 +197,10 @@ fn status_text(info: &TaskInfo) -> String {
     let parent = info.parent.map_or(String::from("-"), |p| p.to_string());
     let fds = task::fds_of(info.id).map_or(0, |fds| fds.lock().fds().count());
     format!(
-        "pid {}\nprocess {}\nparent {}\nname {}\nstate {}\nfds {}\n",
+        "pid {}\nprocess {}\ngroup {}\nparent {}\nname {}\nstate {}\nfds {}\n",
         info.id,
         info.process,
+        info.group,
         parent,
         info.name,
         state_name(info.state),
@@ -248,9 +263,26 @@ fn contents(entry: Entry, info: &TaskInfo) -> Result<String> {
                 groups.join(" ")
             ))
         }
-        Entry::Ctrl(_) => Err(FileSystemError::PermissionDenied),
+        Entry::Ctrl(_) | Entry::Note(_) | Entry::NotePg(_) => {
+            Err(FileSystemError::PermissionDenied)
+        }
         _ => Err(FileSystemError::IsADirectory),
     }
+}
+
+fn kill_error(err: KillError) -> FileSystemError {
+    match err {
+        KillError::NotFound => FileSystemError::NotFound,
+        KillError::Protected => FileSystemError::PermissionDenied,
+    }
+}
+
+fn note_text(text: &str) -> Result<&str> {
+    let note = text.trim();
+    if note.is_empty() || note.len() > task::note::MAX_NOTE {
+        return Err(FileSystemError::InvalidArgument);
+    }
+    Ok(note)
 }
 
 fn control(pid: u64, command: &str) -> Result<()> {
@@ -261,10 +293,16 @@ fn control(pid: u64, command: &str) -> Result<()> {
     let args = args.collect::<Vec<_>>();
 
     match command {
-        "dead" => task::kill(pid).map_err(|err| match err {
-            KillError::NotFound => FileSystemError::NotFound,
-            KillError::Protected => FileSystemError::PermissionDenied,
-        }),
+        "dead" => task::kill(pid).map_err(kill_error),
+        "group" => {
+            let [group] = args[..] else {
+                return Err(FileSystemError::InvalidArgument);
+            };
+            let group = group
+                .parse()
+                .map_err(|_| FileSystemError::InvalidArgument)?;
+            task::note::set_group(pid, group).map_err(kill_error)
+        }
         "attach" => attach::attach(pid, &args),
         "detach" => attach::detach(pid, &args),
         "dup" => dup(pid, &args),
@@ -377,7 +415,9 @@ impl FileSystemProvider for ProcProvider {
                 },
                 0o777,
             ),
-            _ if matches!(entry, Entry::Ctrl(_)) => (NodeData::File { size: None }, 0o200),
+            _ if matches!(entry, Entry::Ctrl(_) | Entry::Note(_) | Entry::NotePg(_)) => {
+                (NodeData::File { size: None }, 0o200)
+            }
             _ if matches!(entry, Entry::Cwd(_)) => (NodeData::File { size: None }, 0o644),
             _ => (NodeData::File { size: None }, 0o444),
         };
@@ -461,6 +501,13 @@ impl FileSystemProvider for ProcProvider {
         let text = core::str::from_utf8(buf).map_err(|_| FileSystemError::InvalidData)?;
         match entry {
             Entry::Ctrl(pid) => control(pid, text.trim())?,
+            Entry::Note(pid) => {
+                task::note::post(pid, note_text(text)?).map_err(kill_error)?;
+            }
+            Entry::NotePg(pid) => {
+                let group = task::note::group_of(pid).ok_or(FileSystemError::NotFound)?;
+                task::note::post_group(group, note_text(text)?);
+            }
             Entry::Cwd(pid) => change_dir(pid, text)?,
             _ if entry.kind() == NodeKind::Directory => return Err(FileSystemError::IsADirectory),
             _ => return Err(FileSystemError::PermissionDenied),

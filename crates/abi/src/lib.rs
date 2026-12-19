@@ -50,6 +50,12 @@ pub mod sysnum {
     /// holds `value`, for at most `timeout_ns` (`u64::MAX`: no limit), and may return early;
     /// `futex_ops::WAKE` wakes up to `value` waiters and returns how many
     pub const FUTEX: u64 = 29;
+    /// NOTIFY(handler): notes start `handler(saved, note_ptr, note_len)` instead of ending
+    /// the process; 0 restores that. The handler must not return: it ends with NOTED
+    pub const NOTIFY: u64 = 30;
+    /// NOTED(saved): resumes what the note interrupted, `saved` being the handler's first
+    /// argument; a syscall it interrupted fails with EINTR
+    pub const NOTED: u64 = 31;
 }
 
 /// READ and WRITE at this offset use the file position.
@@ -115,6 +121,8 @@ pub mod rfork_flags {
     /// Start a thread of this process instead: it shares everything, and cannot be
     /// combined with RFFD or RFNS
     pub const RFMEM: u64 = 16;
+    /// Start a new note group, led by the child, instead of joining the parent's
+    pub const RFNOTEG: u64 = 32;
 }
 
 #[repr(C)]
@@ -168,6 +176,7 @@ pub mod kind {
 const _: () = assert!(core::mem::size_of::<Stat>() == 64);
 
 pub const NAME_MAX: usize = 255;
+pub const NOTE_MAX: usize = 128;
 
 #[repr(C)]
 #[derive(Clone, Copy)]

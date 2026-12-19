@@ -16,7 +16,7 @@ fn kill_if_user(frame: &InterruptStackFrame, what: &str) {
             task::current(),
             frame.instruction_pointer
         );
-        task::exit_with(-1);
+        task::exit_process(-1);
     }
 }
 

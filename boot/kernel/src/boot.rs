@@ -64,19 +64,14 @@ fn init_cpu() {
 
 fn init_memory(offset: u64, memory_regions: &'static MemoryRegions) {
     let phys_mem_offset = VirtAddr::new(offset);
-    let mut mapper = unsafe { memory::init(phys_mem_offset) };
-    let mut frame_allocator =
-        unsafe { memory::BootInfoFrameAllocator::init(memory_regions, phys_mem_offset) };
+    unsafe { memory::init_pages(memory_regions, phys_mem_offset) };
+    let (free, _) = memory::stats();
+    kok!("heap initialized, {} MiB free", free >> 20);
 
-    memory::heap::init_heap(&mut mapper, &mut frame_allocator).expect("heap initialization failed");
-    kok!("heap initialized");
-
-    // Must happen before the allocator moves into the global below.
-    let dma_base = memory::reserve_dma(&mut frame_allocator);
-    virtio::init_dma_pool(dma_base);
+    virtio::init_dma_pool(memory::reserve_dma());
 
     memory::init_memory(memory::Memory {
-        frames: frame_allocator,
+        frames: memory::Frames,
         offset: phys_mem_offset,
         kernel_pml4: Cr3::read().0,
     });

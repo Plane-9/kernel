@@ -19,7 +19,7 @@ use super::{
 };
 use crate::task;
 
-pub struct UsersProvider(Arc<Users>);
+pub struct AdmProvider(Arc<Users>);
 
 struct Users {
     backing: Backing,
@@ -215,7 +215,7 @@ impl Users {
     }
 }
 
-impl FileSystemProvider for UsersProvider {
+impl FileSystemProvider for AdmProvider {
     fn attach<A: Attaching>(args: &str, mut attaching: A) -> Result<Self> {
         let users = SHARED.get_or_init(args, || {
             let (backing, _) = Backing::open(&mut attaching, args)?;

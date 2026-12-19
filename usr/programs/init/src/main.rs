@@ -21,7 +21,7 @@ fn main() {
             eprintln!("init: cannot attach {} at /: {}", root, e);
         }
     }
-    for (provider, mode, initial) in [("users", 0o644, SYS), ("keys", 0, &[][..])] {
+    for (provider, mode, initial) in [("adm", 0o644, SYS), ("keys", 0, &[][..])] {
         if let Err(e) = start(provider, mode, initial) {
             eprintln!("init: cannot start /etc/{}: {}", provider, e);
         }

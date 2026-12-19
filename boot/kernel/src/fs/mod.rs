@@ -18,7 +18,10 @@ use ramfs::RamFsProvider;
 use vfs::{Located, Namespace, Node, Path, Vfs, VfsBuilder};
 
 use crate::{
-    fs::providers::{dev::DevProvider, ext4::Ext4Provider, proc::ProcProvider},
+    fs::providers::{
+        adm::AdmProvider, dev::DevProvider, ext4::Ext4Provider, keys::KeysProvider,
+        proc::ProcProvider,
+    },
     task,
 };
 
@@ -40,8 +43,8 @@ pub fn init() -> Result<()> {
     builder.register::<DevProvider>("dev");
     builder.register::<ProcProvider>("proc");
     builder.register::<Ext4Provider>("ext4");
-    builder.register::<providers::keys::KeysProvider>("keys");
-    builder.register::<providers::users::UsersProvider>("users");
+    builder.register::<KeysProvider>("keys");
+    builder.register::<AdmProvider>("adm");
     init_with(builder, root_spec())
 }
 

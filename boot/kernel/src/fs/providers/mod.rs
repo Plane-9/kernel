@@ -7,4 +7,4 @@ pub mod dev;
 pub mod ext4;
 pub mod keys;
 pub mod proc;
-pub mod users;
+pub mod adm;

@@ -18,7 +18,7 @@ use plane9::{
 
 entry!(main);
 
-const USERS: &str = "/etc/users/users";
+const USERS: &str = "/etc/adm/users";
 const KEYS: &str = "/etc/keys";
 const CONSCTL: &str = "/dev/consctl";
 const MAX_NAME: usize = 32;

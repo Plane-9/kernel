@@ -21,6 +21,7 @@ pub enum ElfError {
     HasInterpreter,
     NoLoadableSegments,
     OutOfMemory,
+    BadTls,
 }
 
 impl fmt::Display for ElfError {
@@ -45,6 +46,7 @@ impl fmt::Display for ElfError {
             Self::HasInterpreter => "dynamic executables (PT_INTERP) are not supported",
             Self::NoLoadableSegments => "no loadable segments",
             Self::OutOfMemory => "not enough memory to process the ELF",
+            Self::BadTls => "TLS template not inside a loadable segment",
         };
         f.write_str(msg)
     }

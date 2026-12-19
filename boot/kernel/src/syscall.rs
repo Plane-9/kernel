@@ -62,6 +62,7 @@ pub extern "C" fn dispatch(regs: &mut TrapFrame) {
         sysnum::NOTIFY => sys_notify(regs[0]),
         sysnum::MMAP => sys_mmap(regs[0], regs[1]),
         sysnum::MUNMAP => sys_munmap(regs[0], regs[1]),
+        sysnum::TLS => sys_tls(regs[0]),
         _ => Err(ENOSYS),
     };
     regs.rax = match res {
@@ -596,6 +597,15 @@ fn sys_munmap(addr: u64, len: u64) -> SysResult {
     if !space.munmap(addr, len) {
         return Err(EINVAL);
     }
+    Ok(0)
+}
+
+fn sys_tls(addr: u64) -> SysResult {
+    // Past the user half the address would not be canonical, and writing it would fault.
+    if addr > USER_END {
+        return Err(EINVAL);
+    }
+    task::set_fs_base(addr);
     Ok(0)
 }
 

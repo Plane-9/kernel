@@ -15,8 +15,12 @@ use sched::{IDLE, Switch, Task};
 use spin::Mutex;
 use vfs::{Namespace, Path};
 use x86_64::{
+    VirtAddr,
     instructions::interrupts::{self, without_interrupts},
-    registers::control::{Cr3, Cr3Flags},
+    registers::{
+        control::{Cr3, Cr3Flags},
+        model_specific::FsBase,
+    },
 };
 
 pub mod futex;
@@ -41,6 +45,8 @@ struct Hw {
     entry: Option<Box<dyn FnOnce() + Send>>,
     space: Option<Arc<AddressSpace>>,
     res: Resources,
+    /// The thread pointer of user code; the kernel itself never uses FS.
+    fs_base: u64,
 }
 
 type Sched = sched::Scheduler<Hw>;
@@ -62,6 +68,7 @@ pub fn init() {
         entry: None,
         space: None,
         res: Resources::new(),
+        fs_base: 0,
     };
     without_interrupts(|| *SCHEDULER.lock() = Some(Sched::new(boot, TIME_SLICE, time::uptime())));
 }
@@ -69,8 +76,13 @@ pub fn init() {
 /// Applies the scheduler's decision to the hardware. Returns what `switch` needs.
 fn switch_from(s: &mut Sched, state: State) -> Option<(*mut u64, u64)> {
     let Switch { prev, next } = s.switch_from(state, time::uptime())?;
-    let old = &mut s.get_mut(prev).unwrap().data.rsp as *mut u64;
+    let prev = &mut s.get_mut(prev).unwrap().data;
+    let prev_fs_base = prev.fs_base;
+    let old = &mut prev.rsp as *mut u64;
     let next = &s.get(next).unwrap().data;
+    if next.fs_base != prev_fs_base {
+        FsBase::write(VirtAddr::new(next.fs_base));
+    }
     if let Some(top) = next.stack_top {
         gdt::set_kernel_stack(top);
     }
@@ -221,6 +233,7 @@ fn insert_task(
     space: Option<Arc<AddressSpace>>,
     entry: Option<Box<dyn FnOnce() + Send>>,
     (stack, top, rsp): Stack,
+    fs_base: u64,
 ) -> Option<u64> {
     let hw = Hw {
         rsp,
@@ -229,6 +242,7 @@ fn insert_task(
         entry,
         space,
         res,
+        fs_base,
     };
     let mut task = Task::new(name, Some(current()), hw);
     let group = with(|s| s.group_of(s.current_task().process()));
@@ -244,7 +258,7 @@ fn insert_task(
 
 fn spawn_task(name: &str, res: Resources, f: impl FnOnce() + Send + 'static) -> u64 {
     let start = Start::Process { new_group: true };
-    insert_task(name, start, res, None, Some(Box::new(f)), new_stack()).expect("out of memory")
+    insert_task(name, start, res, None, Some(Box::new(f)), new_stack(), 0).expect("out of memory")
 }
 
 pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> u64 {
@@ -272,6 +286,7 @@ pub fn spawn_user_with_fds(
         Some(space),
         None,
         new_user_stack(frame)?,
+        0,
     )
 }
 
@@ -284,7 +299,10 @@ pub fn fork_current(
     let res = resources().fork(share);
     let name = info(current())?.name;
     let start = Start::Process { new_group };
-    let id = insert_task(&name, start, res, Some(space), None, new_user_stack(frame)?)?;
+    // The child's memory is a copy, so its thread-local storage is where it was.
+    let fs_base = with(|s| s.current_task().data.fs_base);
+    let stack = new_user_stack(frame)?;
+    let id = insert_task(&name, start, res, Some(space), None, stack, fs_base)?;
     // The child's memory is a copy, so the handler is still there.
     with(|s| s.set_handler(id, s.handler(s.current_task().process())));
     Some(id)
@@ -300,7 +318,17 @@ pub fn spawn_thread(frame: &TrapFrame) -> Option<u64> {
         space(),
         None,
         new_user_stack(frame)?,
+        0,
     )
+}
+
+/// Makes `addr` the thread pointer of the current task.
+pub fn set_fs_base(addr: u64) {
+    with(|s| {
+        let id = s.current();
+        s.get_mut(id).unwrap().data.fs_base = addr;
+        FsBase::write(VirtAddr::new(addr));
+    });
 }
 
 /// Ends the whole process: the other tasks exit with `code` too.
@@ -472,6 +500,8 @@ pub fn replace_current_space(
         let new_pml4 = new_space.pml4();
         let old_space = hw.space.replace(new_space).unwrap();
         unsafe { Cr3::write(new_pml4, Cr3Flags::empty()) };
+        hw.fs_base = 0;
+        FsBase::write(VirtAddr::zero());
         Ok(old_space)
     })
 }

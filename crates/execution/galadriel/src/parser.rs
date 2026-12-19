@@ -1,4 +1,4 @@
-use crate::{PT_GNU_STACK, PT_INTERP, PT_LOAD, reader::BinaryReader};
+use crate::{PT_GNU_STACK, PT_INTERP, PT_LOAD, PT_TLS, reader::BinaryReader};
 
 pub struct ElfHeader {
     pub ident: [u8; 16],
@@ -16,6 +16,7 @@ pub enum ProgramHeaderType {
     Load,
     Interpreter,
     GnuStack,
+    Tls,
     Other,
 }
 
@@ -25,6 +26,7 @@ impl From<u32> for ProgramHeaderType {
             PT_LOAD => Self::Load,
             PT_INTERP => Self::Interpreter,
             PT_GNU_STACK => Self::GnuStack,
+            PT_TLS => Self::Tls,
             _ => Self::Other,
         }
     }

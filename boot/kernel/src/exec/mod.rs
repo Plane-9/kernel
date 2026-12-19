@@ -38,25 +38,54 @@ impl From<galadriel::ElfError> for ExecError {
     }
 }
 
-fn build_stack_image(args: &[u8]) -> Result<(u64, Vec<u8>), ExecError> {
+/// argc, the argv pointers and a null, an empty envp, then the `abi::aux` pairs.
+fn build_stack_image(
+    args: &[u8],
+    tls: Option<galadriel::Tls>,
+) -> Result<(u64, Vec<u8>), ExecError> {
+    use abi::aux;
+
     if !args.is_empty() && args.last() != Some(&0) {
         return Err(ExecError::ArgsNotTerminated);
     }
 
     let argc = args.iter().filter(|&&b| b == 0).count();
-    let argc_u64 = u64::try_from(argc).map_err(|_| ExecError::ArgsTooBig)?;
     let args_len = u64::try_from(args.len()).map_err(|_| ExecError::ArgsTooBig)?;
-    let words = argc_u64.checked_add(3).ok_or(ExecError::ArgsTooBig)?;
-    let table_bytes = words.checked_mul(8).ok_or(ExecError::ArgsTooBig)?;
     let strings_start = USER_STACK_TOP
         .checked_sub(args_len)
         .ok_or(ExecError::ArgsTooBig)?;
-    let unaligned_sp = strings_start
-        .checked_sub(table_bytes)
-        .ok_or(ExecError::ArgsTooBig)?;
-    let sp = unaligned_sp & !0xF;
-    let stack_len = usize::try_from(USER_STACK_TOP - sp).map_err(|_| ExecError::ArgsTooBig)?;
 
+    let mut table = Vec::new();
+    table
+        .try_reserve_exact(argc + 13)
+        .map_err(|_| ExecError::NoMemory)?;
+    table.push(argc as u64);
+    let mut arg_address = strings_start;
+    for arg in args.split_inclusive(|&byte| byte == 0) {
+        table.push(arg_address);
+        arg_address += arg.len() as u64;
+    }
+    table.extend([0, 0]);
+    if let Some(tls) = tls {
+        table.extend([
+            aux::TLS,
+            tls.vaddr,
+            aux::TLS_FILE_SIZE,
+            tls.filesz,
+            aux::TLS_SIZE,
+            tls.memsz,
+            aux::TLS_ALIGN,
+            tls.align,
+        ]);
+    }
+    table.extend([aux::END, 0]);
+
+    let table_bytes = table.len() as u64 * 8;
+    let sp = strings_start
+        .checked_sub(table_bytes)
+        .ok_or(ExecError::ArgsTooBig)?
+        & !0xF;
+    let stack_len = usize::try_from(USER_STACK_TOP - sp).map_err(|_| ExecError::ArgsTooBig)?;
     if sp < STACK_BOTTOM || stack_len as u64 > USER_STACK_PAGES * PAGE_SIZE / 2 {
         return Err(ExecError::ArgsTooBig);
     }
@@ -66,25 +95,11 @@ fn build_stack_image(args: &[u8]) -> Result<(u64, Vec<u8>), ExecError> {
         .try_reserve_exact(stack_len)
         .map_err(|_| ExecError::NoMemory)?;
     stack.resize(stack_len, 0);
-
-    stack[..8].copy_from_slice(&argc_u64.to_le_bytes());
-    let strings_offset = usize::try_from(strings_start - sp).map_err(|_| ExecError::ArgsTooBig)?;
-    stack[strings_offset..].copy_from_slice(args);
-
-    let mut arg_start = 0usize;
-    let mut arg_address = strings_start;
-    for index in 0..argc {
-        let arg_end = args[arg_start..]
-            .iter()
-            .position(|&byte| byte == 0)
-            .map(|offset| arg_start + offset)
-            .ok_or(ExecError::ArgsNotTerminated)?;
-        let pointer_offset = 8 + index * 8;
-        stack[pointer_offset..pointer_offset + 8].copy_from_slice(&arg_address.to_le_bytes());
-        let arg_len = arg_end - arg_start;
-        arg_address += arg_len as u64 + 1;
-        arg_start = arg_end + 1;
+    for (slot, word) in stack.chunks_exact_mut(8).zip(&table) {
+        slot.copy_from_slice(&word.to_le_bytes());
     }
+    let strings_offset = (strings_start - sp) as usize;
+    stack[strings_offset..].copy_from_slice(args);
 
     Ok((sp, stack))
 }
@@ -165,7 +180,7 @@ pub(crate) struct PreparedImage {
 
 pub(crate) fn prepare_elf(image: &[u8], args: &[u8]) -> Result<PreparedImage, ExecError> {
     let elf = galadriel::process_elf(image)?;
-    let (stack_pointer, stack) = build_stack_image(args)?;
+    let (stack_pointer, stack) = build_stack_image(args, elf.tls)?;
     let space = load_elf_space(&elf)?;
     write_stack(&space, stack_pointer, &stack)?;
     Ok(PreparedImage {
@@ -218,7 +233,7 @@ mod tests {
     #[test]
     fn stack_image_contains_terminated_argv_and_null_envp() {
         let args = b"program\0one\0";
-        let (sp, stack) = build_stack_image(args).unwrap();
+        let (sp, stack) = build_stack_image(args, None).unwrap();
         let word =
             |index: usize| u64::from_le_bytes(stack[index * 8..index * 8 + 8].try_into().unwrap());
         let strings_start = USER_STACK_TOP - args.len() as u64;
@@ -229,17 +244,18 @@ mod tests {
         assert_eq!(word(2), strings_start + 8);
         assert_eq!(word(3), 0);
         assert_eq!(word(4), 0);
+        assert_eq!((word(5), word(6)), (abi::aux::END, 0));
         assert_eq!(&stack[(strings_start - sp) as usize..], args);
     }
 
     #[test]
     fn stack_image_rejects_unterminated_or_excessive_arguments() {
         assert!(matches!(
-            build_stack_image(b"missing nul"),
+            build_stack_image(b"missing nul", None),
             Err(ExecError::ArgsNotTerminated)
         ));
         assert!(matches!(
-            build_stack_image(&alloc::vec![0; 5000]),
+            build_stack_image(&alloc::vec![0; 5000], None),
             Err(ExecError::ArgsTooBig)
         ));
     }

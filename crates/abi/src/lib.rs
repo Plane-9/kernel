@@ -57,6 +57,8 @@ pub mod sysnum {
     /// NOTED(saved): resumes what the note interrupted, `saved` being the handler's first
     /// argument; a syscall it interrupted fails with EINTR
     pub const NOTED: u64 = 31;
+    /// TLS(addr): makes `addr` the caller's thread pointer, the FS base
+    pub const TLS: u64 = 32;
 }
 
 /// READ and WRITE at this offset use the file position.
@@ -111,6 +113,17 @@ pub mod mmap_prot {
     pub const WRITE: u64 = 2;
     /// Not with WRITE
     pub const EXEC: u64 = 4;
+}
+
+/// After envp a program finds (key, value) pairs, ended by `END`.
+pub mod aux {
+    pub const END: u64 = 0;
+    /// Address of the PT_TLS template
+    pub const TLS: u64 = 1;
+    /// Bytes of the template to copy; the rest of TLS_SIZE starts zeroed
+    pub const TLS_FILE_SIZE: u64 = 2;
+    pub const TLS_SIZE: u64 = 3;
+    pub const TLS_ALIGN: u64 = 4;
 }
 
 pub mod exit_flags {

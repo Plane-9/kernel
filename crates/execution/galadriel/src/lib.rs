@@ -30,6 +30,7 @@ const EM_X86_64: u16 = 0x3E;
 const ET_EXEC: u16 = 2;
 const PT_LOAD: u32 = 1;
 const PT_INTERP: u32 = 3;
+const PT_TLS: u32 = 7;
 const PT_GNU_STACK: u32 = 0x6474_e551;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +90,17 @@ pub struct ProcessedElf<'a> {
     pub image_end: u64,
     /// True if PT_GNU_STACK asked for an executable stack.
     pub exec_stack: bool,
+    pub tls: Option<Tls>,
+}
+
+/// The PT_TLS template each thread's thread-local storage starts as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tls {
+    pub vaddr: u64,
+    /// Bytes copied from the template; the rest up to `memsz` start zeroed.
+    pub filesz: u64,
+    pub memsz: u64,
+    pub align: u64,
 }
 
 fn validate_header(h: &ElfHeader) -> Result<()> {
@@ -178,12 +190,24 @@ pub fn process_elf(data: &[u8]) -> Result<ProcessedElf<'_>> {
 
     let mut segments = Vec::new();
     let mut exec_stack = false;
+    let mut tls = None;
 
     for _ in 0..header.phnum {
         let ph = read_program_header(&mut reader).ok_or(ElfError::BadProgramHeaderTable)?;
         match ph.ty {
             ProgramHeaderType::Interpreter => return Err(ElfError::HasInterpreter),
             ProgramHeaderType::GnuStack => exec_stack = ph.flags & 1 != 0,
+            ProgramHeaderType::Tls => {
+                if ph.filesz > ph.memsz || (ph.align > 1 && !ph.align.is_power_of_two()) {
+                    return Err(ElfError::BadTls);
+                }
+                tls = Some(Tls {
+                    vaddr: ph.vaddr,
+                    filesz: ph.filesz,
+                    memsz: ph.memsz,
+                    align: ph.align.max(1),
+                });
+            }
             ProgramHeaderType::Load => {
                 if let Some(seg) = build_segment(data, &ph)? {
                     segments.try_reserve(1).map_err(|_| ElfError::OutOfMemory)?;
@@ -214,6 +238,16 @@ pub fn process_elf(data: &[u8]) -> Result<ProcessedElf<'_>> {
         return Err(ElfError::EntryNotExecutable);
     }
 
+    if let Some(tls) = tls {
+        let end = tls.vaddr.checked_add(tls.filesz).ok_or(ElfError::BadTls)?;
+        let inside = segments
+            .iter()
+            .any(|s| tls.vaddr >= s.vaddr && end <= s.vaddr + s.data.len() as u64);
+        if tls.filesz > 0 && !inside {
+            return Err(ElfError::BadTls);
+        }
+    }
+
     let image_end = segments.last().map(Segment::page_end).unwrap_or(0);
 
     Ok(ProcessedElf {
@@ -221,6 +255,7 @@ pub fn process_elf(data: &[u8]) -> Result<ProcessedElf<'_>> {
         segments,
         image_end,
         exec_stack,
+        tls,
     })
 }
 
@@ -369,6 +404,48 @@ mod tests {
             0x1000,
         );
         assert_eq!(process_elf(&e), Err(ElfError::OverlappingSegments));
+    }
+
+    fn tls(offset: u64, vaddr: u64, filesz: u64, memsz: u64) -> Ph {
+        Ph {
+            ty: 7,
+            flags: 4,
+            offset,
+            vaddr,
+            filesz,
+            memsz,
+            align: 8,
+        }
+    }
+
+    #[test]
+    fn tls_template() {
+        let e = build(
+            0x40_0078,
+            &[
+                load(5, 0, 0x40_0000, 0x100, 0x100),
+                tls(0x80, 0x40_0080, 0x10, 0x40),
+            ],
+            0x100,
+        );
+        let tls = process_elf(&e).unwrap().tls.unwrap();
+        assert_eq!(
+            (tls.vaddr, tls.filesz, tls.memsz, tls.align),
+            (0x40_0080, 0x10, 0x40, 8)
+        );
+    }
+
+    #[test]
+    fn tls_outside_segments() {
+        let e = build(
+            0x40_0078,
+            &[
+                load(5, 0, 0x40_0000, 0x100, 0x100),
+                tls(0x80, 0x40_00F8, 0x10, 0x10),
+            ],
+            0x100,
+        );
+        assert_eq!(process_elf(&e), Err(ElfError::BadTls));
     }
 
     #[test]

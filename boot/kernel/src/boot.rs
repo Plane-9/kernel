@@ -134,6 +134,10 @@ fn root_spec() -> Option<String> {
     Some(format!("root=//:ext4/:/dev/{}", name))
 }
 
+// !! Test suite for the libc userland programs. !!
+// This will be REMOVED as soon as possible.
+const HELLO_PROGRAM: &[u8] = include_bytes!("../../../../libc/build/hello");
+
 /// Copies the embedded user programs into /bin.
 fn install_bin() {
     let bin = Path::root().join("bin");
@@ -141,6 +145,8 @@ fn install_bin() {
     for (name, program) in userbin::PROGRAMS {
         install_file(&bin.join(name), program);
     }
+
+    install_file(&bin.join("hello"), HELLO_PROGRAM);
 }
 
 fn install_file(path: &Path, data: &[u8]) {

@@ -223,11 +223,7 @@ fn wait_for(pid: u64, name: &str) -> Option<Entry> {
         Some(name) => (name, true),
         None => (name, false),
     };
-    let id = |text: &str| {
-        text.parse()
-            .ok()
-            .filter(|&id: &u64| id < 1 << SELECT_SHIFT)
-    };
+    let id = |text: &str| text.parse().ok().filter(|&id: &u64| id < 1 << SELECT_SHIFT);
     let select = if name == "any" {
         Select::Any
     } else if let Some(group) = name.strip_prefix('g') {
@@ -333,9 +329,7 @@ fn contents(entry: Entry, info: &TaskInfo) -> Result<String> {
             Children::Exited(_, code) => Ok(format!("{}\n", code)),
             _ => Err(FileSystemError::NotFound),
         },
-        Entry::WaitFor(pid, ..) if pid != task::current() => {
-            Err(FileSystemError::PermissionDenied)
-        }
+        Entry::WaitFor(pid, ..) if pid != task::current() => Err(FileSystemError::PermissionDenied),
         Entry::WaitFor(_, select, nohang) => match task::wait_children(select, nohang)? {
             Children::Exited(child, code) => Ok(format!("{} {}\n", child, code)),
             Children::Running => Ok(String::from("0 0\n")),

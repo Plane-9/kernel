@@ -632,9 +632,14 @@ mod tests {
         assert_eq!(s.poll_children(me, Select::Any), Children::Running);
         s.record_exit(child, 3);
         s.get_mut(child).unwrap().state = State::Dead;
-        assert_eq!(s.poll_children(me, Select::Group(child + 1)), Children::None);
-        assert_eq!(s.poll_children(me, Select::Group(child)), Children::Exited(child, 3));
+        assert_eq!(
+            s.poll_children(me, Select::Group(child + 1)),
+            Children::None
+        );
+        assert_eq!(
+            s.poll_children(me, Select::Group(child)),
+            Children::Exited(child, 3)
+        );
         assert_eq!(s.poll_children(me, Select::Any), Children::None);
     }
-
 }

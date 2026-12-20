@@ -20,6 +20,8 @@ pub mod sysnum {
     pub const CREATE: u64 = 8;
     /// REMOVE(path_ptr, path_len)
     pub const REMOVE: u64 = 9;
+    /// READSYM(path_ptr, path_len, buf_ptr) -> (-ENOENT | sym_len)
+    pub const READSYM: u64 = 8;
     /// PIPE(fds_ptr)
     pub const PIPE: u64 = 13;
     /// STAT(path_ptr, path_len, stat_ptr)

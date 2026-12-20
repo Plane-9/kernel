@@ -60,6 +60,7 @@ fn init_cpu() {
     gdt::init();
     interrupts::init(); // Load the IDT and set up the interrupt controller (legacy PIC)
     arch::enable_page_protections();
+    arch::fpu::init();
 }
 
 fn init_memory(offset: u64, memory_regions: &'static MemoryRegions) {

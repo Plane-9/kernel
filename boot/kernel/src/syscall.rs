@@ -14,7 +14,7 @@ use vfs::{Node, Path};
 use x86_64::{instructions::interrupts, structures::paging::PageTableFlags};
 
 use crate::{
-    arch::syscall::TrapFrame,
+    arch::{fpu::FpuState, syscall::TrapFrame},
     fs::{self, DIR_PERMS, FILE_PERMS, File, SYMLINK_PERMS},
     task::{self, Fd},
 };
@@ -49,6 +49,7 @@ pub extern "C" fn dispatch(regs: &mut TrapFrame) {
         sysnum::RFORK => sys_rfork(regs.rdi, regs.rsi, regs),
         sysnum::CREATE => sys_create(regs[0], regs[1], regs[2], regs[3]),
         sysnum::REMOVE => sys_remove(regs[0], regs[1]),
+        sysnum::READSYM => sys_readsym(regs[0], regs[1], regs[2]),
         sysnum::PIPE => sys_pipe(regs[0]),
         sysnum::STAT => sys_stat(regs[0], regs[1], regs[2]),
         sysnum::FSTAT => sys_fstat(regs[0], regs[1]),
@@ -394,6 +395,23 @@ fn sys_remove(path_ptr: u64, path_len: u64) -> SysResult {
     Ok(0)
 }
 
+fn sys_readsym(path_ptr: u64, path_len: u64, buf_ptr: u64) -> SysResult {
+    check(buf_ptr, MAX_PATH, true)?;
+
+    let path_bytes = copy_user_bytes(path_ptr, path_len)?;
+    let path_str = core::str::from_utf8(&path_bytes).map_err(|_| EINVAL)?;
+    let path = Path::new(path_str).map_err(|_| EINVAL)?;
+
+    let meta = fs::stat(&path).map_err(|_| ENOENT)?;
+    if let NodeData::Symlink { target } = meta.kind {
+        let bytes = target.as_bytes();
+        write_user_bytes(buf_ptr, &bytes[..MAX_PATH as usize])?;
+        Ok(bytes.len() as u64)
+    } else {
+        Err(EINVAL)
+    }
+}
+
 fn sys_setstat(path_ptr: u64, path_len: u64, changes_ptr: u64) -> SysResult {
     if path_len > MAX_PATH {
         return Err(ENAMETOOLONG);
@@ -546,15 +564,19 @@ const USER_FLAGS: u64 = 0xcd5;
 const REQUIRED_FLAGS: u64 = 0x202;
 
 fn sys_noted(saved_at: u64, frame: &mut TrapFrame) -> Result<(), i64> {
-    let bytes = copy_user_bytes(saved_at, size_of::<TrapFrame>() as u64)?;
+    let regs = size_of::<TrapFrame>();
+    let bytes = copy_user_bytes(saved_at, (regs + FpuState::SIZE) as u64)?;
     let mut saved = TrapFrame::default();
     unsafe {
         core::ptr::copy_nonoverlapping(
             bytes.as_ptr(),
             &mut saved as *mut TrapFrame as *mut u8,
-            bytes.len(),
+            regs,
         );
     }
+    let mut fpu = FpuState([0; FpuState::SIZE]);
+    fpu.0.copy_from_slice(&bytes[regs..]);
+    fpu.sanitize();
     // Returning to these must not leave user mode or fault in the kernel.
     if saved.rip >= USER_END || saved.rsp > USER_END {
         return Err(EINVAL);
@@ -563,6 +585,7 @@ fn sys_noted(saved_at: u64, frame: &mut TrapFrame) -> Result<(), i64> {
     saved.ss = frame.ss;
     saved.rflags = saved.rflags & USER_FLAGS | REQUIRED_FLAGS;
     *frame = saved;
+    fpu.restore();
     task::note::noted();
     Ok(())
 }

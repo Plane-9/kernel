@@ -5,7 +5,7 @@
 use x86_64::instructions::interrupts;
 
 use super::{KillError, with};
-use crate::arch::syscall::TrapFrame;
+use crate::arch::{fpu::FpuState, syscall::TrapFrame};
 
 pub const MAX_NOTE: usize = 128;
 
@@ -61,11 +61,13 @@ pub fn return_to_user(frame: &mut TrapFrame) {
     }
 }
 
-/// The handler gets the saved registers, to pass back to NOTED, and the note.
+/// The handler gets the saved registers, to pass back to NOTED, and the note. The saved
+/// floating-point state follows the registers, and the handler starts with a clean one.
 fn enter_handler(frame: &mut TrapFrame, handler: u64, note: &str) -> Option<()> {
     let space = super::space()?;
     let note_at = frame.rsp.checked_sub(RED_ZONE + note.len() as u64)?;
-    let saved_at = (note_at & !15).checked_sub(size_of::<TrapFrame>() as u64)?;
+    let fpu_at = (note_at & !15).checked_sub(FpuState::SIZE as u64)?;
+    let saved_at = fpu_at.checked_sub(size_of::<TrapFrame>() as u64)?;
     // Where a return address would be, so the handler starts aligned as after a call.
     let sp = saved_at.checked_sub(8)?;
     let saved = unsafe {
@@ -75,11 +77,13 @@ fn enter_handler(frame: &mut TrapFrame, handler: u64, note: &str) -> Option<()> 
         )
     };
     let written = space.write_to_user(note_at, note.as_bytes())
+        && space.write_to_user(fpu_at, &FpuState::current().0)
         && space.write_to_user(saved_at, saved)
         && space.write_to_user(sp, &0u64.to_le_bytes());
     if !written {
         return None;
     }
+    FpuState::default().restore();
     frame.rip = handler;
     frame.rsp = sp;
     frame.rdi = saved_at;

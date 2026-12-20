@@ -2,6 +2,7 @@
 
 //! x86_64 CPU setup: segmentation and interrupts.
 
+pub mod fpu;
 pub mod gdt;
 pub mod interrupts;
 pub mod syscall;

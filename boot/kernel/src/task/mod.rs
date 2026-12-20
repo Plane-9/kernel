@@ -2,6 +2,7 @@ use core::time::Duration;
 
 use crate::{
     arch::{
+        fpu::FpuState,
         gdt,
         syscall::{self, TrapFrame},
     },
@@ -47,6 +48,7 @@ struct Hw {
     res: Resources,
     /// The thread pointer of user code; the kernel itself never uses FS.
     fs_base: u64,
+    fpu: Box<FpuState>,
 }
 
 type Sched = sched::Scheduler<Hw>;
@@ -69,6 +71,7 @@ pub fn init() {
         space: None,
         res: Resources::new(),
         fs_base: 0,
+        fpu: Box::new(FpuState::default()),
     };
     without_interrupts(|| *SCHEDULER.lock() = Some(Sched::new(boot, TIME_SLICE, time::uptime())));
 }
@@ -77,9 +80,11 @@ pub fn init() {
 fn switch_from(s: &mut Sched, state: State) -> Option<(*mut u64, u64)> {
     let Switch { prev, next } = s.switch_from(state, time::uptime())?;
     let prev = &mut s.get_mut(prev).unwrap().data;
+    prev.fpu.save();
     let prev_fs_base = prev.fs_base;
     let old = &mut prev.rsp as *mut u64;
     let next = &s.get(next).unwrap().data;
+    next.fpu.restore();
     if next.fs_base != prev_fs_base {
         FsBase::write(VirtAddr::new(next.fs_base));
     }
@@ -226,6 +231,29 @@ enum Start {
     },
 }
 
+/// User registers the switch does not keep on the stack.
+struct UserRegs {
+    fs_base: u64,
+    fpu: FpuState,
+}
+
+impl UserRegs {
+    fn fresh() -> Self {
+        Self {
+            fs_base: 0,
+            fpu: FpuState::default(),
+        }
+    }
+
+    /// The caller's floating-point state, which threads and forks carry on with.
+    fn inherited(fs_base: u64) -> Self {
+        Self {
+            fs_base,
+            fpu: FpuState::current(),
+        }
+    }
+}
+
 fn insert_task(
     name: &str,
     start: Start,
@@ -233,8 +261,9 @@ fn insert_task(
     space: Option<Arc<AddressSpace>>,
     entry: Option<Box<dyn FnOnce() + Send>>,
     (stack, top, rsp): Stack,
-    fs_base: u64,
+    UserRegs { fs_base, fpu }: UserRegs,
 ) -> Option<u64> {
+    let fpu = Box::try_new(fpu).ok()?;
     let hw = Hw {
         rsp,
         _stack: Some(stack),
@@ -243,6 +272,7 @@ fn insert_task(
         space,
         res,
         fs_base,
+        fpu,
     };
     let mut task = Task::new(name, Some(current()), hw);
     let group = with(|s| s.group_of(s.current_task().process()));
@@ -258,7 +288,16 @@ fn insert_task(
 
 fn spawn_task(name: &str, res: Resources, f: impl FnOnce() + Send + 'static) -> u64 {
     let start = Start::Process { new_group: true };
-    insert_task(name, start, res, None, Some(Box::new(f)), new_stack(), 0).expect("out of memory")
+    insert_task(
+        name,
+        start,
+        res,
+        None,
+        Some(Box::new(f)),
+        new_stack(),
+        UserRegs::fresh(),
+    )
+    .expect("out of memory")
 }
 
 pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> u64 {
@@ -286,7 +325,7 @@ pub fn spawn_user_with_fds(
         Some(space),
         None,
         new_user_stack(frame)?,
-        0,
+        UserRegs::fresh(),
     )
 }
 
@@ -306,7 +345,7 @@ pub fn fork_current(
         Some(space),
         None,
         new_user_stack(frame)?,
-        fs_base,
+        UserRegs::inherited(fs_base),
     )?;
     with(|s| s.set_handler(id, s.handler(s.current_task().process())));
     Some(id)
@@ -322,7 +361,7 @@ pub fn spawn_thread(frame: &TrapFrame) -> Option<u64> {
         space(),
         None,
         new_user_stack(frame)?,
-        0,
+        UserRegs::inherited(0),
     )
 }
 
@@ -506,6 +545,7 @@ pub fn replace_current_space(
         unsafe { Cr3::write(new_pml4, Cr3Flags::empty()) };
         hw.fs_base = 0;
         FsBase::write(VirtAddr::zero());
+        FpuState::default().restore();
         Ok(old_space)
     })
 }

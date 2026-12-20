@@ -16,6 +16,14 @@ SECTIONS {
         *(.got .got.*)
     }
 
+    .tdata : ALIGN(4K) {
+        *(.tdata .tdata.*)
+    }
+
+    .tbss : {
+        *(.tbss .tbss.*)
+    }
+
     .data : ALIGN(4K) {
         *(.data .data.* .ldata .ldata.*)
     }

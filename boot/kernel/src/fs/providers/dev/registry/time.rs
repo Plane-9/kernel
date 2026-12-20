@@ -10,7 +10,7 @@ impl Device for Time {
     /// Reads like a file holding `ticks ticks_per_second\n`; past its end is EOF.
     fn read(&self, _file: usize, offset: u64, buf: &mut [u8]) -> Result<usize> {
         let now = format!(
-            "unix {}\nupdate {}\nboot {}\n",
+            "unix {}\nuptime {}\nboot {}\n",
             time::stamp().unix_nanos(),
             time::uptime().as_nanos(),
             time::boot_time().unix_nanos()

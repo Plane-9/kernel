@@ -337,6 +337,8 @@ pub fn fork_current(
 ) -> Option<u64> {
     let res = resources().fork(share);
     let name = info(current())?.name;
+    // The child's memory is a copy, so its handler and thread-local storage are still there.
+    let fs_base = with(|s| s.current_task().data.fs_base);
     let start = Start::Process { new_group };
     let id = insert_task(
         &name,

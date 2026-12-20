@@ -170,6 +170,11 @@ pub fn close(fd: u64) -> Result<()> {
     Ok(())
 }
 
+/// Returns the new position; `whence` is one of `abi::seek_whence`.
+pub fn seek(fd: u64, offset: i64, whence: u64) -> Result<u64> {
+    check(unsafe { syscall3(sysnum::SEEK, fd, offset as u64, whence) })
+}
+
 pub fn brk(new: u64) -> Result<u64> {
     check(unsafe { syscall3(sysnum::BRK, new, 0, 0) })
 }

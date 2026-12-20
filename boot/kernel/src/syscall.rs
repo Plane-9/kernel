@@ -5,7 +5,7 @@ use abi::{
     errno::*,
     exit_flags, futex_ops, kind, mmap_prot, open_flags as of,
     rfork_flags::{RFFD, RFMEM, RFNOTEG, RFNS, RFPROC},
-    setstat, sysnum,
+    seek_whence, setstat, sysnum,
 };
 use alloc::{string::ToString, sync::Arc, vec::Vec};
 use fsp::{AttachSpec, FileSystemError, Metadata, NodeData, NodeKind, Permissions, StatChanges};
@@ -15,7 +15,7 @@ use x86_64::{instructions::interrupts, structures::paging::PageTableFlags};
 
 use crate::{
     arch::{fpu::FpuState, syscall::TrapFrame},
-    fs::{self, DIR_PERMS, FILE_PERMS, File, SYMLINK_PERMS},
+    fs::{self, DIR_PERMS, FILE_PERMS, File, SYMLINK_PERMS, UserPath},
     task::{self, Fd},
 };
 
@@ -37,6 +37,7 @@ pub extern "C" fn dispatch(regs: &mut TrapFrame) {
         sysnum::READ => sys_read(regs[0], regs[1], regs[2], regs[3]),
         sysnum::OPEN => sys_open(regs[0], regs[1], regs[2]),
         sysnum::CLOSE => sys_close(regs[0]),
+        sysnum::SEEK => sys_seek(regs[0], regs[1], regs[2]),
         sysnum::BRK => sys_brk(regs[0]),
         sysnum::SPAWN => sys_spawn(regs[0], regs[1], regs[2], regs[3], regs[4], regs[5]),
         sysnum::EXEC => {
@@ -174,10 +175,31 @@ fn read_directory(file: &File, path: &Path, ptr: u64, len: u64) -> SysResult {
     Ok(out.len() as u64)
 }
 
+/// Reads a path from user memory and resolves it as `fs::user_path` does.
+fn user_path(ptr: u64, len: u64) -> Result<UserPath, i64> {
+    if len > MAX_PATH {
+        return Err(ENAMETOOLONG);
+    }
+    let bytes = copy_user_bytes(ptr, len)?;
+    let text = core::str::from_utf8(&bytes).map_err(|_| EINVAL)?;
+    fs::user_path(text).map_err(errno)
+}
+
+/// Fails unless what `path` leads to is a directory, when its text requires one.
+fn check_dir_only(path: &UserPath) -> Result<(), i64> {
+    if path.dir_only && !fs::stat(&path.path).map_err(errno)?.is_dir() {
+        return Err(ENOTDIR);
+    }
+    Ok(())
+}
+
 fn sys_open(path_ptr: u64, path_len: u64, flags: u64) -> SysResult {
-    let bytes = copy_user_bytes(path_ptr, path_len)?;
-    let s = core::str::from_utf8(&bytes).map_err(|_| EINVAL)?;
-    let path = Path::new(s).map_err(|_| EINVAL)?;
+    let user = user_path(path_ptr, path_len)?;
+    match check_dir_only(&user) {
+        // As on Linux, `open` cannot create a directory.
+        Err(ENOENT) if flags & of::CREATE != 0 => return Err(EISDIR),
+        other => other?,
+    }
 
     let opts = fs::OpenOptions::new()
         .read(flags & of::READ != 0)
@@ -186,8 +208,7 @@ fn sys_open(path_ptr: u64, path_len: u64, flags: u64) -> SysResult {
         .create(flags & of::CREATE != 0)
         .truncate(flags & of::TRUNC != 0);
 
-    let path = fs::absolute(path.as_str()).map_err(|_| ENOENT)?;
-    let file = fs::open(&path, opts).map_err(errno)?;
+    let file = fs::open(&user.path, opts).map_err(errno)?;
     let fd = task::fds().lock().insert(file);
     Ok(fd as u64)
 }
@@ -195,6 +216,19 @@ fn sys_open(path_ptr: u64, path_len: u64, flags: u64) -> SysResult {
 fn sys_close(fd: u64) -> SysResult {
     task::fds().lock().remove(fd as _).ok_or(EBADF)?;
     Ok(0)
+}
+
+fn sys_seek(fd: u64, offset: u64, whence: u64) -> SysResult {
+    let file = task::fds().lock().get(fd as _).ok_or(EBADF)?;
+    file.node().ok_or(ESPIPE)?;
+    let delta = offset as i64;
+    let pos = match whence {
+        seek_whence::SET => fs::SeekFrom::Start(u64::try_from(delta).map_err(|_| EINVAL)?),
+        seek_whence::CUR => fs::SeekFrom::Current(delta),
+        seek_whence::END => fs::SeekFrom::End(delta),
+        _ => return Err(EINVAL),
+    };
+    file.seek(pos).map_err(errno)
 }
 
 fn sys_brk(new: u64) -> SysResult {
@@ -218,13 +252,11 @@ fn sys_spawn(
     if path_len > MAX_PATH || args_len > MAX_ARGS {
         return Err(E2BIG);
     }
-    let bytes = copy_user_bytes(path_ptr, path_len)?;
+    let user = user_path(path_ptr, path_len)?;
     let args = copy_user_bytes(args_ptr, args_len)?;
     if !args.is_empty() && args.last() != Some(&0) {
         return Err(EINVAL); // every argument must be NUL-terminated
     }
-    let s = core::str::from_utf8(&bytes).map_err(|_| EINVAL)?;
-    let path = Path::new(s).map_err(|_| EINVAL)?;
 
     // Read the fdmap (an array of u64 pairs) into kernel memory
     if fdmap_len % 16 != 0 {
@@ -251,9 +283,9 @@ fn sys_spawn(
         }
     };
 
-    let buf = read_executable(&path)?;
+    let buf = read_executable(&user)?;
 
-    crate::exec::spawn_elf_with_fds(path.as_str(), fds, Arc::from(buf), args)
+    crate::exec::spawn_elf_with_fds(user.path.as_str(), fds, Arc::from(buf), args)
         .map(|id| id as u64)
         .map_err(exec_errno)
 }
@@ -272,15 +304,13 @@ fn sys_exec(
         return Err(E2BIG);
     }
 
-    let path_bytes = copy_user_bytes(path_ptr, path_len)?;
+    let user = user_path(path_ptr, path_len)?;
     let args = copy_user_bytes(args_ptr, args_len)?;
     if !args.is_empty() && args.last() != Some(&0) {
         return Err(EINVAL);
     }
-    let path_str = core::str::from_utf8(&path_bytes).map_err(|_| EINVAL)?;
-    let path = Path::new(path_str).map_err(|_| EINVAL)?;
 
-    let image = read_executable(&path)?;
+    let image = read_executable(&user)?;
     let prepared = crate::exec::prepare_elf(&image, &args).map_err(exec_errno)?;
     drop(image);
     drop(args);
@@ -305,8 +335,9 @@ fn sys_exec(
     Ok(0)
 }
 
-fn read_executable(path: &Path) -> Result<Vec<u8>, i64> {
-    let path = fs::canonicalize(path).map_err(|_| ENOENT)?;
+fn read_executable(user: &UserPath) -> Result<Vec<u8>, i64> {
+    check_dir_only(user)?;
+    let path = fs::canonicalize(&user.path).map_err(errno)?;
     let file = fs::open(&path, fs::OpenOptions::new().read(true)).map_err(|_| ENOENT)?;
     let mut image = Vec::new();
     let mut chunk = [0; 512];
@@ -339,15 +370,18 @@ fn exec_errno(e: crate::exec::ExecError) -> i64 {
 }
 
 fn sys_create(path_ptr: u64, path_len: u64, args_ptr: u64, args_len: u64) -> SysResult {
-    let path_bytes = copy_user_bytes(path_ptr, path_len)?;
-    let path_str = core::str::from_utf8(&path_bytes).map_err(|_| EINVAL)?;
-    let path = Path::new(path_str).map_err(|_| EINVAL)?;
+    let user = user_path(path_ptr, path_len)?;
+    let path = &user.path;
 
     let args_bytes = copy_user_bytes(args_ptr, args_len)?;
     let args_str = core::str::from_utf8(&args_bytes).map_err(|_| EINVAL)?;
     let args: Vec<&str> = args_str.split('\0').filter(|s| !s.is_empty()).collect();
 
     let kind = args.first().ok_or(EINVAL)?;
+    // Only a directory may be named with a trailing slash.
+    if user.dir_only && *kind != "dir" {
+        return Err(if user.dot { EEXIST } else { ENOENT });
+    }
     match kind {
         &"file" => {
             let size = args
@@ -355,18 +389,18 @@ fn sys_create(path_ptr: u64, path_len: u64, args_ptr: u64, args_len: u64) -> Sys
                 .map(|num_str| num_str.parse::<u64>().map_err(|_| EINVAL))
                 .transpose()?;
 
-            fs::create(&path, NodeData::File { size }, FILE_PERMS).map_err(errno)?;
+            fs::create(path, NodeData::File { size }, FILE_PERMS).map_err(errno)?;
             Ok(0)
         }
         &"dir" => {
-            fs::create(&path, NodeData::Directory, DIR_PERMS).map_err(errno)?;
+            fs::create(path, NodeData::Directory, DIR_PERMS).map_err(errno)?;
             Ok(0)
         }
         &"sym" => {
             let target_str = args.get(1).ok_or(EINVAL)?;
             let target = target_str.to_string();
 
-            fs::create(&path, NodeData::Symlink { target }, SYMLINK_PERMS).map_err(errno)?;
+            fs::create(path, NodeData::Symlink { target }, SYMLINK_PERMS).map_err(errno)?;
             Ok(0)
         }
         // &"hard" => {}
@@ -375,7 +409,7 @@ fn sys_create(path_ptr: u64, path_len: u64, args_ptr: u64, args_len: u64) -> Sys
             let args = args.get(2).unwrap_or(&"").to_string();
 
             fs::create(
-                &path,
+                path,
                 NodeData::Attachment(AttachSpec { provider, args }),
                 DIR_PERMS,
             )
@@ -387,25 +421,33 @@ fn sys_create(path_ptr: u64, path_len: u64, args_ptr: u64, args_len: u64) -> Sys
 }
 
 fn sys_remove(path_ptr: u64, path_len: u64) -> SysResult {
-    let path_bytes = copy_user_bytes(path_ptr, path_len)?;
-    let path_str = core::str::from_utf8(&path_bytes).map_err(|_| EINVAL)?;
-    let path = Path::new(path_str).map_err(|_| EINVAL)?;
+    let user = user_path(path_ptr, path_len)?;
+    if user.dot {
+        return Err(EINVAL);
+    }
+    // A trailing slash does not follow a symlink here: `rm link/` is an error.
+    if user.dir_only && !fs::stat_no_follow(&user.path).map_err(errno)?.is_dir() {
+        return Err(ENOTDIR);
+    }
 
-    fs::remove(&path).map_err(errno)?;
+    fs::remove(&user.path).map_err(errno)?;
     Ok(0)
 }
 
 fn sys_readsym(path_ptr: u64, path_len: u64, buf_ptr: u64) -> SysResult {
     check(buf_ptr, MAX_PATH, true)?;
 
-    let path_bytes = copy_user_bytes(path_ptr, path_len)?;
-    let path_str = core::str::from_utf8(&path_bytes).map_err(|_| EINVAL)?;
-    let path = Path::new(path_str).map_err(|_| EINVAL)?;
+    let user = user_path(path_ptr, path_len)?;
+    // With a trailing slash the link is followed, to a directory.
+    check_dir_only(&user)?;
+    if user.dir_only {
+        return Err(EINVAL);
+    }
 
-    let meta = fs::stat(&path).map_err(|_| ENOENT)?;
+    let meta = fs::stat_no_follow(&user.path).map_err(errno)?;
     if let NodeData::Symlink { target } = meta.kind {
         let bytes = target.as_bytes();
-        write_user_bytes(buf_ptr, &bytes[..MAX_PATH as usize])?;
+        write_user_bytes(buf_ptr, &bytes[..bytes.len().min(MAX_PATH as usize)])?;
         Ok(bytes.len() as u64)
     } else {
         Err(EINVAL)
@@ -413,12 +455,8 @@ fn sys_readsym(path_ptr: u64, path_len: u64, buf_ptr: u64) -> SysResult {
 }
 
 fn sys_setstat(path_ptr: u64, path_len: u64, changes_ptr: u64) -> SysResult {
-    if path_len > MAX_PATH {
-        return Err(ENAMETOOLONG);
-    }
-    let bytes = copy_user_bytes(path_ptr, path_len)?;
-    let s = core::str::from_utf8(&bytes).map_err(|_| EINVAL)?;
-    let path = fs::absolute(s).map_err(|_| ENOENT)?;
+    let user = user_path(path_ptr, path_len)?;
+    check_dir_only(&user)?;
 
     let raw = copy_user_bytes(changes_ptr, size_of::<RawChanges>() as u64)?;
     let u32_at = |at: usize| u32::from_le_bytes(raw[at..at + 4].try_into().unwrap());
@@ -436,7 +474,7 @@ fn sys_setstat(path_ptr: u64, path_len: u64, changes_ptr: u64) -> SysResult {
         modified: field(setstat::MTIME).then(|| u64_at(24)),
         name: None,
     };
-    fs::set_stat(&path, &changes).map_err(errno)?;
+    fs::set_stat(&user.path, &changes).map_err(errno)?;
     Ok(0)
 }
 
@@ -462,14 +500,10 @@ fn sys_pipe(fds_ptr: u64) -> SysResult {
 }
 
 fn sys_stat(path_ptr: u64, path_len: u64, stat_ptr: u64) -> SysResult {
-    if path_len > MAX_PATH {
-        return Err(ENAMETOOLONG);
-    }
-    let bytes = copy_user_bytes(path_ptr, path_len)?;
-    let s = core::str::from_utf8(&bytes).map_err(|_| EINVAL)?;
-    let path = Path::new(s).map_err(|_| EINVAL)?;
+    let user = user_path(path_ptr, path_len)?;
+    check_dir_only(&user)?;
 
-    let node = fs::resolve(&path).map_err(errno)?;
+    let node = fs::resolve(&user.path).map_err(errno)?;
     let meta = fs::stat_for(node).map_err(|_| EIO)?;
     write_stat(stat_ptr, &to_stat(node, &meta))
 }
@@ -526,14 +560,17 @@ fn sys_rename(
     new_path_ptr: u64,
     new_path_len: u64,
 ) -> SysResult {
-    let old_bytes = copy_user_bytes(old_path_ptr, old_path_len)?;
-    let old_str = core::str::from_utf8(&old_bytes).map_err(|_| EINVAL)?;
-    let old_path = Path::new(old_str).map_err(|_| EINVAL)?;
-    let new_bytes = copy_user_bytes(new_path_ptr, new_path_len)?;
-    let new_str = core::str::from_utf8(&new_bytes).map_err(|_| EINVAL)?;
-    let new_path = Path::new(new_str).map_err(|_| EINVAL)?;
+    let old = user_path(old_path_ptr, old_path_len)?;
+    let new = user_path(new_path_ptr, new_path_len)?;
+    if old.dot || new.dot {
+        return Err(EBUSY);
+    }
+    // A trailing slash on either name requires the source to be a directory.
+    if (old.dir_only || new.dir_only) && !fs::stat_no_follow(&old.path).map_err(errno)?.is_dir() {
+        return Err(ENOTDIR);
+    }
 
-    fs::rename(&old_path, &new_path).map_err(errno)?;
+    fs::rename(&old.path, &new.path).map_err(errno)?;
     Ok(0)
 }
 

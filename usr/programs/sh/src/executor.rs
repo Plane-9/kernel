@@ -163,6 +163,10 @@ impl Shell {
         }
         if let Some(previous) = previous {
             console_control(&format!("fg {}", previous));
+            // A job that died in another mode must not leave the shell in it.
+            for mode in ["raw off", "sig on", "crnl on", "echo on"] {
+                console_control(mode);
+            }
         }
         if failed { 1 } else { status }
     }

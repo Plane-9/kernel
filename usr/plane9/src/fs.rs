@@ -1,5 +1,5 @@
 pub use abi::StatChanges;
-use abi::{DirEntry as RawEntry, NAME_MAX, Stat, kind, open_flags as of, setstat};
+use abi::{DirEntry as RawEntry, NAME_MAX, Stat, kind, open_flags as of, seek_whence, setstat};
 use alloc::{string::String, vec::Vec};
 
 use crate::{
@@ -79,6 +79,13 @@ impl OpenOptions {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SeekFrom {
+    Start(u64),
+    End(i64),
+    Current(i64),
+}
+
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct File {
     pub fd: u64,
@@ -130,6 +137,22 @@ impl File {
     /// Writes at `offset`, leaving the file position after the bytes written.
     pub fn write_at(&self, buf: &[u8], offset: u64) -> Result<usize> {
         raw::write_at(self.fd, buf, offset)
+    }
+
+    pub fn seek(&self, pos: SeekFrom) -> Result<u64> {
+        let (offset, whence) = match pos {
+            SeekFrom::Start(offset) => (
+                i64::try_from(offset).map_err(|_| Error::EINVAL)?,
+                seek_whence::SET,
+            ),
+            SeekFrom::Current(delta) => (delta, seek_whence::CUR),
+            SeekFrom::End(delta) => (delta, seek_whence::END),
+        };
+        raw::seek(self.fd, offset, whence)
+    }
+
+    pub fn stream_position(&self) -> Result<u64> {
+        self.seek(SeekFrom::Current(0))
     }
 
     pub fn metadata(&self) -> Result<Metadata> {

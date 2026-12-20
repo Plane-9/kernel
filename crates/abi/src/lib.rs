@@ -16,12 +16,15 @@ pub mod sysnum {
     /// SPAWN(path_ptr, path_len, args_ptr, args_len, fdmap_ptr, fdmap_len) -> pid
     /// fdmap is an array of (child_fd, parent_fd) pairs. fdmap_len = 0 inherits all fds.
     pub const SPAWN: u64 = 6;
+    /// SEEK(fd, offset, whence) -> new position: moves the file position to `offset`
+    /// (an i64) counted from `whence`, one of `seek_whence`
+    pub const SEEK: u64 = 7;
     /// CREATE(path_ptr, path_len, args_ptr, args_len) -> (-EEXIST | 0)
     pub const CREATE: u64 = 8;
     /// REMOVE(path_ptr, path_len)
     pub const REMOVE: u64 = 9;
     /// READSYM(path_ptr, path_len, buf_ptr) -> (-ENOENT | sym_len)
-    pub const READSYM: u64 = 8;
+    pub const READSYM: u64 = 10;
     /// PIPE(fds_ptr)
     pub const PIPE: u64 = 13;
     /// STAT(path_ptr, path_len, stat_ptr)
@@ -66,6 +69,13 @@ pub mod sysnum {
 /// READ and WRITE at this offset use the file position.
 /// Any other offset moves the position there first.
 pub const CURRENT_OFFSET: u64 = u64::MAX;
+
+/// Where a SEEK offset counts from.
+pub mod seek_whence {
+    pub const SET: u64 = 0;
+    pub const CUR: u64 = 1;
+    pub const END: u64 = 2;
+}
 
 pub mod errno {
     pub const EPERM: i64 = 1;

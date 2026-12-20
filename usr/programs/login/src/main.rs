@@ -26,6 +26,9 @@ const MAX_NAME: usize = 32;
 fn main() {
     // A login that died while reading a password must not leave the next one blind.
     set_echo(true);
+    console(b"raw off");
+    console(b"sig on");
+    console(b"crnl on");
     console(b"cursor block");
     let user = match has_key(0) {
         Ok(true) => log_in(),

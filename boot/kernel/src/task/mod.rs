@@ -29,7 +29,7 @@ pub mod note;
 mod sleep;
 mod switch;
 
-pub use sched::{Fd, KILLED, KillError, Share, State, TaskInfo};
+pub use sched::{Children, Fd, KILLED, KillError, Select, Share, State, TaskInfo};
 pub use sleep::{sleep, wake_expired};
 
 pub type FdTable = sched::FdTable<File>;
@@ -434,9 +434,12 @@ fn try_wait(id: u64) -> Option<Option<i32>> {
     })
 }
 
-/// Blocks until the child `id` exits and returns its code.
-pub fn wait(id: u64) -> Option<i32> {
-    EXITED.wait_until(|| try_wait(id)).ok().flatten()
+/// Collects a child that `select` matches, blocking while they all run unless `nohang`.
+pub fn wait_children(select: Select, nohang: bool) -> Result<Children, Interrupted> {
+    EXITED.wait_until(|| match with(|s| s.poll_children(s.current(), select)) {
+        Children::Running if !nohang => None,
+        found => Some(found),
+    })
 }
 
 pub fn idle_until_exit(pid: u64) -> Option<i32> {

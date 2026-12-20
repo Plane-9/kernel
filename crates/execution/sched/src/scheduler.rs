@@ -114,7 +114,7 @@ pub struct Scheduler<D> {
     current: Id,
     ready: VecDeque<Id>,
     /// child -> (parent, code), until the parent waits for it.
-    exits: BTreeMap<Id, (Id, i32)>,
+    exits: BTreeMap<Id, Exit>,
     next_id: Id,
     slice: Duration,
     slice_start: Duration,
@@ -375,12 +375,19 @@ impl<D> Scheduler<D> {
     }
 
     pub fn record_exit(&mut self, id: Id, code: i32) {
-        self.exits.retain(|_, (parent, _)| *parent != id);
+        self.exits.retain(|_, exit| exit.parent != id);
         // A dead parent can never wait, so a record for it would stay forever.
         if let Some(parent) = self.tasks[&id].parent
             && self.get(parent).is_some_and(|p| p.state != State::Dead)
         {
-            self.exits.insert(id, (parent, code));
+            let process = self.tasks[&id].process();
+            let exit = Exit {
+                parent,
+                code,
+                is_process: process == id,
+                group: self.group_of(process).unwrap_or(process),
+            };
+            self.exits.insert(id, exit);
         }
     }
 
@@ -394,7 +401,7 @@ impl<D> Scheduler<D> {
         let exited = self
             .exits
             .iter()
-            .filter(|(_, (p, _))| *p == parent)
+            .filter(|(_, exit)| exit.parent == parent)
             .map(|(&id, _)| id);
         let mut ids: Vec<Id> = running.chain(exited).collect();
         ids.sort_unstable();
@@ -403,14 +410,70 @@ impl<D> Scheduler<D> {
     }
 
     pub fn poll_wait(&mut self, me: Id, id: Id) -> Option<Option<i32>> {
-        if self.exits.get(&id).is_some_and(|&(parent, _)| parent == me) {
-            return Some(self.exits.remove(&id).map(|(_, code)| code));
+        if self.exits.get(&id).is_some_and(|exit| exit.parent == me) {
+            return Some(self.exits.remove(&id).map(|exit| exit.code));
         }
         match self.tasks.get(&id) {
             Some(t) if t.parent == Some(me) && t.state != State::Dead => None,
             _ => Some(None),
         }
     }
+
+    /// Collects one exited child of `me` that `select` matches. Threads are only
+    /// matched by their id, so waiting for any child does not take a join away.
+    pub fn poll_children(&mut self, me: Id, select: Select) -> Children {
+        let exited = self.exits.iter().find(|&(&id, exit)| {
+            exit.parent == me
+                && match select {
+                    Select::Child(child) => id == child,
+                    Select::Group(group) => exit.is_process && exit.group == group,
+                    Select::Any => exit.is_process,
+                }
+        });
+        if let Some((&id, &Exit { code, .. })) = exited {
+            self.exits.remove(&id);
+            return Children::Exited(id, code);
+        }
+        let running = self.tasks.iter().any(|(&id, t)| {
+            let process = t.process();
+            t.parent == Some(me)
+                && t.state != State::Dead
+                && match select {
+                    Select::Child(child) => id == child,
+                    Select::Group(group) => process == id && self.group_of(process) == Some(group),
+                    Select::Any => process == id,
+                }
+        });
+        if running {
+            Children::Running
+        } else {
+            Children::None
+        }
+    }
+}
+
+/// Which children a wait is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Select {
+    Child(Id),
+    Group(Id),
+    Any,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Children {
+    Exited(Id, i32),
+    Running,
+    None,
+}
+
+/// What is kept of an exited task until its parent collects it.
+#[derive(Debug, Clone, Copy)]
+struct Exit {
+    parent: Id,
+    code: i32,
+    is_process: bool,
+    group: Id,
 }
 
 #[cfg(test)]
@@ -559,4 +622,19 @@ mod tests {
         s.record_exit(child, 0);
         assert!(!s.exits.contains_key(&child));
     }
+
+    #[test]
+    fn waits_for_any_child_or_group() {
+        let mut s = new_scheduler();
+        let me = s.current();
+        assert_eq!(s.poll_children(me, Select::Any), Children::None);
+        let child = spawn(&mut s, "child");
+        assert_eq!(s.poll_children(me, Select::Any), Children::Running);
+        s.record_exit(child, 3);
+        s.get_mut(child).unwrap().state = State::Dead;
+        assert_eq!(s.poll_children(me, Select::Group(child + 1)), Children::None);
+        assert_eq!(s.poll_children(me, Select::Group(child)), Children::Exited(child, 3));
+        assert_eq!(s.poll_children(me, Select::Any), Children::None);
+    }
+
 }

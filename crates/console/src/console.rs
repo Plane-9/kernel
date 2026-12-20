@@ -175,6 +175,17 @@ impl<S: Screen> Console<S> {
         (inner.cols, inner.rows)
     }
 
+    /// Returns the `(width, height)` of a cell, in pixels.
+    pub fn cell_size(&self) -> (u64, u64) {
+        let inner = self.inner.borrow();
+        (inner.font.char_width(), inner.font.char_height())
+    }
+
+    /// Returns the `(width, height)` of the screen, in pixels.
+    pub fn screen_size(&self) -> (u64, u64) {
+        self.inner.borrow().screen.dimensions()
+    }
+
     pub fn set_font_size(&self, font_size: u16) {
         self.edit().set_font_size(font_size);
     }
@@ -456,7 +467,7 @@ impl<S: Screen> ConsoleInner<S> {
                         for y in 0..self.cursor_y {
                             self.clear_row(y);
                         }
-                        self.clear_range(self.cursor_y, 0);
+                        self.erase_line(1);
                     }
                     2 => {
                         // Clear entire screen.
@@ -465,8 +476,10 @@ impl<S: Screen> ConsoleInner<S> {
                     _ => {}
                 }
             }
-            AnsiAction::CursorPosition(x, y) => {
-                self.set_cursor_position((x - 1) as u64, (y - 1) as u64);
+            AnsiAction::EraseLine(mode) => self.erase_line(mode),
+
+            AnsiAction::CursorPosition(row, col) => {
+                self.set_cursor_position((col - 1) as u64, (row - 1) as u64);
             }
         }
     }
@@ -515,6 +528,23 @@ impl<S: Screen> ConsoleInner<S> {
 
     fn clear_to_end_of_line(&mut self) {
         self.clear_range(self.cursor_y, self.cursor_x);
+    }
+
+    /// `ESC[K`: 0 erases from the cursor to the end of its row, 1 from the start of
+    /// the row through the cursor, 2 the whole row. The cursor does not move.
+    fn erase_line(&mut self, mode: u16) {
+        // A pending wrap leaves the cursor past the grid, but it shows on the last column.
+        let (x, y) = self.cursor_position();
+        let columns = match mode {
+            0 => x..self.cols,
+            1 => 0..x + 1,
+            2 => 0..self.cols,
+            _ => return,
+        };
+        let blank = self.blank();
+        for x in columns {
+            self.set_cell(x, y, blank);
+        }
     }
 
     fn clear(&mut self) {

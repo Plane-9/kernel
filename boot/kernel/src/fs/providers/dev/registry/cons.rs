@@ -11,28 +11,69 @@ use crate::{
     input::{self, Key, Keyboard},
 };
 
+/// How the console reads, shared by `cons` and `consctl`.
+struct Mode {
+    echo: AtomicBool,
+    /// Bytes are read as keys are pressed, without line editing.
+    raw: AtomicBool,
+    /// In raw mode, Enter reads as `\n` rather than `\r`.
+    crnl: AtomicBool,
+}
+
 pub struct Cons {
     pending: spin::Mutex<VecDeque<u8>>,
-    echo: Arc<AtomicBool>,
+    mode: Arc<Mode>,
 }
 
 /// `/dev/consctl`: `echo on|off` shows or hides what is typed, as for passwords;
+/// `raw on|off` reads keys as they are pressed instead of edited lines;
+/// `crnl on|off` picks `\n` or `\r` for Enter in raw mode;
+/// `sig on|off` lets Ctrl+C interrupt, or be read as a key;
 /// `cursor off|block|line|underline` sets how the cursor is drawn;
 /// `fg G` makes Ctrl+C interrupt process group G, `fg 0` stops it.
+///
+/// Reading it gives those settings and the console's size, one `key value` per line:
+/// `rows` and `cols` in cells, `cell_width`, `cell_height`, `width` and `height` in pixels.
 pub struct ConsCtl {
-    echo: Arc<AtomicBool>,
+    mode: Arc<Mode>,
 }
 
 impl Cons {
-    pub fn new(echo: Arc<AtomicBool>) -> Self {
+    fn new(mode: Arc<Mode>) -> Self {
         Self {
             pending: spin::Mutex::new(VecDeque::new()),
-            echo,
+            mode,
+        }
+    }
+
+    /// Blocks until a key sends something, then takes whatever else is queued.
+    fn read_keys(&self) -> Result<()> {
+        let mut key = Keyboard::wait_for_key().map_err(|_| FileSystemError::Interrupted)?;
+        loop {
+            let mut buf = [0; 4];
+            let mut bytes = key.bytes(&mut buf);
+            if key == Key::Enter && self.mode.crnl.load(Ordering::Relaxed) {
+                bytes = b"\n";
+            }
+            if self.mode.echo.load(Ordering::Relaxed) {
+                cons::write_terminal(format_args!("{}", String::from_utf8_lossy(bytes)));
+            }
+            let mut pending = self.pending.lock();
+            pending.extend(bytes);
+            let empty = pending.is_empty();
+            drop(pending);
+            match Keyboard::try_key() {
+                Some(next) => key = next,
+                None if empty => {
+                    key = Keyboard::wait_for_key().map_err(|_| FileSystemError::Interrupted)?
+                }
+                None => return Ok(()),
+            }
         }
     }
 
     fn read_line(&self) -> Result<Option<String>> {
-        let echo = self.echo.load(Ordering::Relaxed);
+        let echo = self.mode.echo.load(Ordering::Relaxed);
         let mut line = String::new();
         loop {
             match Keyboard::wait_for_key() {
@@ -68,10 +109,17 @@ impl Cons {
 impl Device for Cons {
     fn read(&self, _file: usize, _offset: u64, buf: &mut [u8]) -> Result<usize> {
         // Never wait for keys while holding `pending`.
+        if buf.is_empty() {
+            return Ok(0);
+        }
         if self.pending.lock().is_empty() {
-            match self.read_line()? {
-                Some(line) => self.pending.lock().extend(line.bytes()),
-                None => return Ok(0),
+            if self.mode.raw.load(Ordering::Relaxed) {
+                self.read_keys()?;
+            } else {
+                match self.read_line()? {
+                    Some(line) => self.pending.lock().extend(line.bytes()),
+                    None => return Ok(0),
+                }
             }
         }
 
@@ -91,20 +139,27 @@ impl Device for Cons {
 
 impl Device for ConsCtl {
     fn read(&self, _file: usize, offset: u64, buf: &mut [u8]) -> Result<usize> {
-        let echo = if self.echo.load(Ordering::Relaxed) {
-            "on"
-        } else {
-            "off"
-        };
+        let on = |flag: bool| if flag { "on" } else { "off" };
         let cursor = SHAPES
             .iter()
             .find(|(_, shape)| *shape == cons::cursor_shape())
             .map_or("off", |(name, _)| name);
+        let size = cons::geometry();
         let state = format!(
-            "echo {}\ncursor {}\nfg {}\n",
-            echo,
+            "echo {}\nraw {}\ncrnl {}\nsig {}\ncursor {}\nfg {}\n\
+             rows {}\ncols {}\ncell_width {}\ncell_height {}\nwidth {}\nheight {}\n",
+            on(self.mode.echo.load(Ordering::Relaxed)),
+            on(self.mode.raw.load(Ordering::Relaxed)),
+            on(self.mode.crnl.load(Ordering::Relaxed)),
+            on(input::signals()),
             cursor,
-            input::foreground()
+            input::foreground(),
+            size.rows,
+            size.cols,
+            size.cell_width,
+            size.cell_height,
+            size.width,
+            size.height,
         );
         let rest = state.as_bytes().get(offset as usize..).unwrap_or_default();
         let n = rest.len().min(buf.len());
@@ -121,8 +176,10 @@ impl Device for ConsCtl {
                     .map_err(|_| FileSystemError::InvalidArgument)?,
             ),
             None if command.trim() == "fg" => input::set_foreground(0),
-            Some(("echo", "on")) => self.echo.store(true, Ordering::Relaxed),
-            Some(("echo", "off")) => self.echo.store(false, Ordering::Relaxed),
+            Some(("echo", value)) => self.mode.echo.store(switch(value)?, Ordering::Relaxed),
+            Some(("raw", value)) => self.mode.raw.store(switch(value)?, Ordering::Relaxed),
+            Some(("crnl", value)) => self.mode.crnl.store(switch(value)?, Ordering::Relaxed),
+            Some(("sig", value)) => input::set_signals(switch(value)?),
             Some(("cursor", name)) => {
                 let (_, shape) = SHAPES
                     .iter()
@@ -136,6 +193,14 @@ impl Device for ConsCtl {
     }
 }
 
+fn switch(value: &str) -> Result<bool> {
+    match value {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err(FileSystemError::InvalidArgument),
+    }
+}
+
 const SHAPES: [(&str, CursorShape); 4] = [
     ("off", CursorShape::Off),
     ("block", CursorShape::Block),
@@ -144,8 +209,12 @@ const SHAPES: [(&str, CursorShape); 4] = [
 ];
 
 pub fn register() -> Result<()> {
-    let echo = Arc::new(AtomicBool::new(true));
-    registry::register("cons", Arc::new(Cons::new(echo.clone())))?;
-    registry::register("consctl", Arc::new(ConsCtl { echo }))?;
+    let mode = Arc::new(Mode {
+        echo: AtomicBool::new(true),
+        raw: AtomicBool::new(false),
+        crnl: AtomicBool::new(true),
+    });
+    registry::register("cons", Arc::new(Cons::new(mode.clone())))?;
+    registry::register("consctl", Arc::new(ConsCtl { mode }))?;
     Ok(())
 }

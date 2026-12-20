@@ -20,6 +20,7 @@ pub enum AnsiAction {
     Print(char),
     Sgr,
     EraseDisplay(u16),
+    EraseLine(u16),
     CursorPosition(u16, u16),
 }
 
@@ -118,6 +119,17 @@ impl AnsiParser {
                             AnsiAction::None
                         } else {
                             AnsiAction::EraseDisplay(self.params[0])
+                        }
+                    }
+
+                    'K' => {
+                        self.push_param();
+                        self.state = AnsiState::Ground;
+
+                        if self.invalid {
+                            AnsiAction::None
+                        } else {
+                            AnsiAction::EraseLine(self.params[0])
                         }
                     }
 

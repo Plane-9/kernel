@@ -88,6 +88,34 @@ pub fn cursor_shape() -> CursorShape {
     with_console(|console| console.cursor_shape()).unwrap_or(CursorShape::Off)
 }
 
+/// The text grid and its sizes in pixels.
+#[derive(Default)]
+pub struct Geometry {
+    pub rows: u64,
+    pub cols: u64,
+    pub cell_width: u64,
+    pub cell_height: u64,
+    pub width: u64,
+    pub height: u64,
+}
+
+pub fn geometry() -> Geometry {
+    with_console(|console| {
+        let (cols, rows) = console.dimensions();
+        let (cell_width, cell_height) = console.cell_size();
+        let (width, height) = console.screen_size();
+        Geometry {
+            rows,
+            cols,
+            cell_width,
+            cell_height,
+            width,
+            height,
+        }
+    })
+    .unwrap_or_default()
+}
+
 pub fn set_font_size(size: u16) {
     with_console(|console| {
         console.set_font_size(size);

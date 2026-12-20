@@ -75,6 +75,45 @@ impl Key {
         }
     }
 
+    /// The bytes a VT100-style terminal sends for this key, in raw mode. Enter is `\r`;
+    /// modifiers and other keys without a code send nothing. `buf` holds a typed character.
+    pub fn bytes(self, buf: &mut [u8; 4]) -> &[u8] {
+        match self {
+            Self::Char(c) => c.encode_utf8(buf).as_bytes(),
+            Self::Control(c) => {
+                buf[0] = c as u8 - b'a' + 1;
+                &buf[..1]
+            }
+            Self::Enter => b"\r",
+            Self::Tab => b"\t",
+            Self::Backspace => b"\x7f",
+            Self::Escape => b"\x1b",
+            Self::UpArrow => b"\x1b[A",
+            Self::DownArrow => b"\x1b[B",
+            Self::RightArrow => b"\x1b[C",
+            Self::LeftArrow => b"\x1b[D",
+            Self::Home => b"\x1b[H",
+            Self::End => b"\x1b[F",
+            Self::Insert => b"\x1b[2~",
+            Self::Delete => b"\x1b[3~",
+            Self::PageUp => b"\x1b[5~",
+            Self::PageDown => b"\x1b[6~",
+            Self::F1 => b"\x1bOP",
+            Self::F2 => b"\x1bOQ",
+            Self::F3 => b"\x1bOR",
+            Self::F4 => b"\x1bOS",
+            Self::F5 => b"\x1b[15~",
+            Self::F6 => b"\x1b[17~",
+            Self::F7 => b"\x1b[18~",
+            Self::F8 => b"\x1b[19~",
+            Self::F9 => b"\x1b[20~",
+            Self::F10 => b"\x1b[21~",
+            Self::F11 => b"\x1b[23~",
+            Self::F12 => b"\x1b[24~",
+            _ => b"",
+        }
+    }
+
     /// Whether this key produces a visible character (space included).
     pub const fn is_printable(self) -> bool {
         matches!(self, Self::Char(_))
@@ -217,6 +256,11 @@ impl Keyboard {
     /// Blocks the current task until the input service hands over a key.
     pub fn wait_for_key() -> Result<Key, Interrupted> {
         KEYS_WAIT.wait_until(|| KEYS.lock().pop_front())
+    }
+
+    /// The next queued key, if one is already there.
+    pub fn try_key() -> Option<Key> {
+        without_interrupts(|| KEYS.lock().pop_front())
     }
 
     fn process_scan_code(&self, scancode: u8) -> Result<Option<Key>, pc_keyboard::Error> {

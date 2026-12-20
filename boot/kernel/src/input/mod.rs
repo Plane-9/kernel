@@ -5,7 +5,7 @@
 pub mod keyboard;
 
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub use keyboard::{Key, Keyboard};
 
@@ -23,6 +23,17 @@ pub fn foreground() -> u64 {
 
 pub fn set_foreground(group: u64) {
     FOREGROUND.store(group, Ordering::Relaxed);
+}
+
+/// Whether Ctrl+C interrupts the foreground group, or is read like any other key.
+static SIGNALS: AtomicBool = AtomicBool::new(true);
+
+pub fn signals() -> bool {
+    SIGNALS.load(Ordering::Relaxed)
+}
+
+pub fn set_signals(on: bool) {
+    SIGNALS.store(on, Ordering::Relaxed);
 }
 
 /// Decodes scancodes, and bytes from the serial port, into keys.
@@ -50,7 +61,7 @@ pub fn spawn_service() {
 
 /// Ctrl+C interrupts the foreground group instead, if any.
 fn deliver(key: Key) {
-    if key == Key::Control('c') && interrupt_foreground() {
+    if key == Key::Control('c') && signals() && interrupt_foreground() {
         return;
     }
     keyboard::push_key(key);

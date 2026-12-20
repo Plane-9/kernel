@@ -3,6 +3,7 @@
 
 mod attach;
 
+use abi::open_flags;
 use alloc::{
     format,
     string::{String, ToString},
@@ -16,7 +17,7 @@ use crate::{
         self, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData, Permissions,
         Result,
     },
-    task::{self, KillError, State, TaskInfo},
+    task::{self, Children, KillError, Select, State, TaskInfo},
 };
 
 /// Packed into a `NodeId` as `[pid + 1: 32][kind: 8][index: 24]`;
@@ -38,6 +39,11 @@ enum Entry {
     WaitDir(u64),
     /// `/proc/<pid>/wait/<child>`: reading it blocks until the child exits.
     Wait(u64, u64),
+    /// `/proc/<pid>/wait/{any,g<group>,<child>}[.nohang]`: reading it collects one
+    /// matching child as `pid code`, or `0 0` if `.nohang` and they all run.
+    WaitFor(u64, Select, bool),
+    /// One `fd flags` line per open descriptor, with the flags of `open`.
+    FdFlags(u64),
     User(u64),
     /// Writing to it posts a note to the process.
     Note(u64),
@@ -48,6 +54,9 @@ enum Entry {
 const PID_SHIFT: u32 = 32;
 const KIND_SHIFT: u32 = 24;
 const INDEX_MASK: u64 = (1 << KIND_SHIFT) - 1;
+/// Within a `WaitFor` index: `[nohang: 1][select: 2][id: 21]`.
+const SELECT_SHIFT: u32 = 21;
+const NOHANG_SHIFT: u32 = 23;
 
 impl Entry {
     fn pack(self) -> NodeId {
@@ -65,6 +74,16 @@ impl Entry {
             Entry::Parent(pid) => (pid, 8, 0),
             Entry::WaitDir(pid) => (pid, 9, 0),
             Entry::Wait(pid, child) => (pid, 10, child),
+            Entry::WaitFor(pid, select, nohang) => {
+                let (tag, id) = match select {
+                    Select::Any => (0, 0),
+                    Select::Group(group) => (1, group),
+                    Select::Child(child) => (2, child),
+                };
+                let index = id | tag << SELECT_SHIFT | u64::from(nohang) << NOHANG_SHIFT;
+                (pid, 14, index)
+            }
+            Entry::FdFlags(pid) => (pid, 15, 0),
             Entry::User(pid) => (pid, 11, 0),
             Entry::Note(pid) => (pid, 12, 0),
             Entry::NotePg(pid) => (pid, 13, 0),
@@ -99,6 +118,16 @@ impl Entry {
             11 => Entry::User(pid),
             12 => Entry::Note(pid),
             13 => Entry::NotePg(pid),
+            14 => {
+                let id = index as u64 & ((1 << SELECT_SHIFT) - 1);
+                let select = match (index as u64 >> SELECT_SHIFT) & 3 {
+                    0 => Select::Any,
+                    1 => Select::Group(id),
+                    _ => Select::Child(id),
+                };
+                Entry::WaitFor(pid, select, (index as u64 >> NOHANG_SHIFT) & 1 != 0)
+            }
+            15 => Entry::FdFlags(pid),
             _ => return Err(FileSystemError::Stale),
         })
     }
@@ -117,6 +146,8 @@ impl Entry {
             | Entry::Parent(pid)
             | Entry::WaitDir(pid)
             | Entry::Wait(pid, _)
+            | Entry::WaitFor(pid, ..)
+            | Entry::FdFlags(pid)
             | Entry::User(pid)
             | Entry::Note(pid)
             | Entry::NotePg(pid) => Some(pid),
@@ -136,6 +167,8 @@ impl Entry {
             | Entry::Rule(..)
             | Entry::Cwd(_)
             | Entry::Wait(..)
+            | Entry::WaitFor(..)
+            | Entry::FdFlags(_)
             | Entry::User(_)
             | Entry::Note(_)
             | Entry::NotePg(_) => NodeKind::File,
@@ -153,6 +186,7 @@ const PROC_FILES: &[(&str, fn(u64) -> Entry)] = &[
     ("parent", Entry::Parent),
     ("wait", Entry::WaitDir),
     ("user", Entry::User),
+    ("fdflags", Entry::FdFlags),
     ("note", Entry::Note),
     ("notepg", Entry::NotePg),
 ];
@@ -182,6 +216,51 @@ fn check(entry: Entry) -> Result<TaskInfo> {
     } else {
         Err(FileSystemError::NotFound)
     }
+}
+
+fn wait_for(pid: u64, name: &str) -> Option<Entry> {
+    let (name, nohang) = match name.strip_suffix(".nohang") {
+        Some(name) => (name, true),
+        None => (name, false),
+    };
+    let id = |text: &str| {
+        text.parse()
+            .ok()
+            .filter(|&id: &u64| id < 1 << SELECT_SHIFT)
+    };
+    let select = if name == "any" {
+        Select::Any
+    } else if let Some(group) = name.strip_prefix('g') {
+        Select::Group(id(group)?)
+    } else if nohang {
+        Select::Child(id(name)?)
+    } else {
+        return None;
+    };
+    Some(Entry::WaitFor(pid, select, nohang))
+}
+
+/// The flags of `open` for each descriptor of `pid`.
+fn fd_flags(pid: u64) -> Option<String> {
+    let fds = task::fds_of(pid)?;
+    let fds = fds.lock();
+    Some(
+        fds.fds()
+            .map(|(fd, file)| {
+                let mut flags = 0;
+                if file.mode().is_read() {
+                    flags |= open_flags::READ;
+                }
+                if file.mode().is_write() {
+                    flags |= open_flags::WRITE;
+                }
+                if file.is_append() {
+                    flags |= open_flags::APPEND;
+                }
+                format!("{} {}\n", fd, flags)
+            })
+            .collect(),
+    )
 }
 
 fn state_name(state: State) -> &'static str {
@@ -250,9 +329,19 @@ fn contents(entry: Entry, info: &TaskInfo) -> Result<String> {
         Entry::Rule(pid, i) => rule_text(pid, i).ok_or(FileSystemError::NotFound),
         // Only the parent may collect the status, or it would be lost to it.
         Entry::Wait(pid, _) if pid != task::current() => Err(FileSystemError::PermissionDenied),
-        Entry::Wait(_, child) => task::wait(child)
-            .map(|code| format!("{}\n", code))
-            .ok_or(FileSystemError::NotFound),
+        Entry::Wait(_, child) => match task::wait_children(Select::Child(child), false)? {
+            Children::Exited(_, code) => Ok(format!("{}\n", code)),
+            _ => Err(FileSystemError::NotFound),
+        },
+        Entry::WaitFor(pid, ..) if pid != task::current() => {
+            Err(FileSystemError::PermissionDenied)
+        }
+        Entry::WaitFor(_, select, nohang) => match task::wait_children(select, nohang)? {
+            Children::Exited(child, code) => Ok(format!("{} {}\n", child, code)),
+            Children::Running => Ok(String::from("0 0\n")),
+            Children::None => Err(FileSystemError::NotFound),
+        },
+        Entry::FdFlags(pid) => fd_flags(pid).ok_or(FileSystemError::NotFound),
         Entry::User(pid) => {
             let cred = task::credentials_of(pid).ok_or(FileSystemError::NotFound)?;
             let groups: Vec<String> = cred.groups.iter().map(u32::to_string).collect();
@@ -331,19 +420,20 @@ fn dup(pid: u64, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// Changes the working directory of `pid`, resolving `text` against the current one.
+/// Changes the working directory of `pid`. A relative path starts from that
+/// directory. The real path is stored, without symlinks or `..`.
 fn change_dir(pid: u64, text: &str) -> Result<()> {
     let text = text.trim_end_matches('\n');
-    let path = if text.starts_with('/') {
-        Path::new(text)?
-    } else {
-        task::cwd_of(pid)
-            .ok_or(FileSystemError::NotFound)?
-            .join(text)
-    };
-    if !fs::stat(&path)?.is_dir() {
-        return Err(FileSystemError::NotADirectory);
+    if text.is_empty() {
+        return Err(FileSystemError::NotFound);
     }
+    let full = if text.starts_with('/') {
+        String::from(text)
+    } else {
+        let cwd = task::cwd_of(pid).ok_or(FileSystemError::NotFound)?;
+        format!("{}/{}", cwd, text)
+    };
+    let path = fs::enter_dir(&full)?;
     task::set_cwd_of(pid, path).ok_or(FileSystemError::NotFound)
 }
 
@@ -385,13 +475,11 @@ impl FileSystemProvider for ProcProvider {
                 let i = name.parse().map_err(|_| FileSystemError::NotFound)?;
                 Entry::Rule(pid, i)
             }
-            Entry::WaitDir(pid) => {
-                let child = name.parse().map_err(|_| FileSystemError::NotFound)?;
-                if child > INDEX_MASK {
-                    return Err(FileSystemError::NotFound);
-                }
-                Entry::Wait(pid, child)
-            }
+            Entry::WaitDir(pid) => match name.parse() {
+                Ok(child) if child <= INDEX_MASK => Entry::Wait(pid, child),
+                Ok(_) => return Err(FileSystemError::NotFound),
+                Err(_) => wait_for(pid, name).ok_or(FileSystemError::NotFound)?,
+            },
             _ => return Err(FileSystemError::NotADirectory),
         };
         // Bigger fds or rule indexes would not survive packing
@@ -435,6 +523,11 @@ impl FileSystemProvider for ProcProvider {
 
     fn read(&self, node: NodeId, offset: u64, buf: &mut [u8]) -> Result<usize> {
         let entry = Entry::unpack(node)?;
+        // Reading a wait collects the child, so reading on must be the end of
+        // the file, not another wait.
+        if offset > 0 && matches!(entry, Entry::Wait(..) | Entry::WaitFor(..)) {
+            return Ok(0);
+        }
         let info = check(entry)?;
         let text = contents(entry, &info)?;
         let bytes = text.as_bytes();

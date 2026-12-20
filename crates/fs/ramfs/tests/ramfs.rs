@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use plane9_fs::{
-    AttachSpec, FileSystemError, FileSystemProvider, NodeData, NodeId, NodeKind, Permissions,
-    StatChanges, Unattached, Vfs, VfsBuilder, providers::ramfs::RamFsProvider,
+use fsp::{
+    AttachSpec, FileSystemError, FileSystemProvider, NodeData, NodeId, NodeKind, Owner,
+    Permissions, StatChanges, Unattached,
 };
+use ramfs::RamFsProvider;
+use vfs::{Vfs, VfsBuilder};
 
 const FILE: NodeData = NodeData::File { size: None };
 const DIR: NodeData = NodeData::Directory;
+const OWNER: Owner = Owner { uid: 0, gid: 0 };
 
 fn perms() -> Permissions {
     Permissions::all()
@@ -61,7 +64,7 @@ fn starts_with_an_empty_root_directory() {
 #[test]
 fn create_write_read() {
     let (fs, root) = ramfs();
-    let f = fs.create(root, "f", FILE, perms()).unwrap();
+    let f = fs.create(root, "f", FILE, perms(), OWNER).unwrap();
     assert_eq!(fs.walk(root, "f").unwrap(), f);
     assert_eq!(fs.write(f, 0, b"hello").unwrap(), 5);
     assert_eq!(read_all(&fs, f), b"hello");
@@ -72,7 +75,7 @@ fn create_write_read() {
 fn create_file_with_initial_size_is_zero_filled() {
     let (fs, root) = ramfs();
     let f = fs
-        .create(root, "f", NodeData::File { size: Some(3) }, perms())
+        .create(root, "f", NodeData::File { size: Some(3) }, perms(), OWNER)
         .unwrap();
     assert_eq!(read_all(&fs, f), [0, 0, 0]);
 }
@@ -80,7 +83,7 @@ fn create_file_with_initial_size_is_zero_filled() {
 #[test]
 fn read_at_offset_and_past_end() {
     let (fs, root) = ramfs();
-    let f = fs.create(root, "f", FILE, perms()).unwrap();
+    let f = fs.create(root, "f", FILE, perms(), OWNER).unwrap();
     fs.write(f, 0, b"hello").unwrap();
     let mut buf = [0u8; 8];
     assert_eq!(fs.read(f, 3, &mut buf).unwrap(), 2);
@@ -92,7 +95,7 @@ fn read_at_offset_and_past_end() {
 #[test]
 fn write_past_end_fills_gap_with_zeros() {
     let (fs, root) = ramfs();
-    let f = fs.create(root, "f", FILE, perms()).unwrap();
+    let f = fs.create(root, "f", FILE, perms(), OWNER).unwrap();
     fs.write(f, 0, b"ab").unwrap();
     fs.write(f, 4, b"cd").unwrap();
     assert_eq!(read_all(&fs, f), b"ab\0\0cd");
@@ -101,7 +104,7 @@ fn write_past_end_fills_gap_with_zeros() {
 #[test]
 fn overwrite_in_the_middle_keeps_length() {
     let (fs, root) = ramfs();
-    let f = fs.create(root, "f", FILE, perms()).unwrap();
+    let f = fs.create(root, "f", FILE, perms(), OWNER).unwrap();
     fs.write(f, 0, b"hello").unwrap();
     fs.write(f, 1, b"EL").unwrap();
     assert_eq!(read_all(&fs, f), b"hELlo");
@@ -110,7 +113,7 @@ fn overwrite_in_the_middle_keeps_length() {
 #[test]
 fn write_with_overflowing_offset_is_no_space() {
     let (fs, root) = ramfs();
-    let f = fs.create(root, "f", FILE, perms()).unwrap();
+    let f = fs.create(root, "f", FILE, perms(), OWNER).unwrap();
     assert_eq!(
         fs.write(f, u64::MAX - 1, b"abcd").err(),
         Some(FileSystemError::NoSpace)
@@ -121,10 +124,10 @@ fn write_with_overflowing_offset_is_no_space() {
 #[test]
 fn duplicate_name_is_rejected_and_keeps_original() {
     let (fs, root) = ramfs();
-    let f = fs.create(root, "f", FILE, perms()).unwrap();
+    let f = fs.create(root, "f", FILE, perms(), OWNER).unwrap();
     fs.write(f, 0, b"original").unwrap();
     assert_eq!(
-        fs.create(root, "f", DIR, perms()).err(),
+        fs.create(root, "f", DIR, perms(), OWNER).err(),
         Some(FileSystemError::AlreadyExists)
     );
     assert_eq!(fs.walk(root, "f").unwrap(), f);
@@ -136,7 +139,7 @@ fn invalid_names_are_rejected() {
     let (fs, root) = ramfs();
     for name in ["", ".", "..", "a/b", "/"] {
         assert_eq!(
-            fs.create(root, name, FILE, perms()).err(),
+            fs.create(root, name, FILE, perms(), OWNER).err(),
             Some(FileSystemError::InvalidPath),
             "{name:?}"
         );
@@ -146,10 +149,10 @@ fn invalid_names_are_rejected() {
 #[test]
 fn directory_only_operations_on_a_file() {
     let (fs, root) = ramfs();
-    let f = fs.create(root, "f", FILE, perms()).unwrap();
+    let f = fs.create(root, "f", FILE, perms(), OWNER).unwrap();
     assert_eq!(fs.walk(f, "x").err(), Some(FileSystemError::NotADirectory));
     assert_eq!(
-        fs.create(f, "x", FILE, perms()).err(),
+        fs.create(f, "x", FILE, perms(), OWNER).err(),
         Some(FileSystemError::NotADirectory)
     );
     assert_eq!(
@@ -184,8 +187,8 @@ fn walk_missing_name_is_not_found() {
 #[test]
 fn read_dir_is_sorted_and_carries_kinds() {
     let (fs, root) = ramfs();
-    fs.create(root, "b", DIR, perms()).unwrap();
-    fs.create(root, "a", FILE, perms()).unwrap();
+    fs.create(root, "b", DIR, perms(), OWNER).unwrap();
+    fs.create(root, "a", FILE, perms(), OWNER).unwrap();
     fs.create(
         root,
         "c",
@@ -193,10 +196,17 @@ fn read_dir_is_sorted_and_carries_kinds() {
             target: "/a".into(),
         },
         perms(),
+        OWNER,
     )
     .unwrap();
-    fs.create(root, "d", NodeData::Attachment(spec("ramfs", "x")), perms())
-        .unwrap();
+    fs.create(
+        root,
+        "d",
+        NodeData::Attachment(spec("ramfs", "x")),
+        perms(),
+        OWNER,
+    )
+    .unwrap();
     assert_eq!(
         names(&fs, root),
         [
@@ -212,7 +222,7 @@ fn read_dir_is_sorted_and_carries_kinds() {
 fn read_dir_cursor_skips_and_ends() {
     let (fs, root) = ramfs();
     for name in ["a", "b", "c"] {
-        fs.create(root, name, FILE, perms()).unwrap();
+        fs.create(root, name, FILE, perms(), OWNER).unwrap();
     }
     let mut out = Vec::new();
     assert_eq!(fs.read_dir(root, 2, &mut out).unwrap(), None);
@@ -227,7 +237,7 @@ fn read_dir_cursor_skips_and_ends() {
 #[test]
 fn removed_node_becomes_stale() {
     let (fs, root) = ramfs();
-    let f = fs.create(root, "f", FILE, perms()).unwrap();
+    let f = fs.create(root, "f", FILE, perms(), OWNER).unwrap();
     fs.remove(root, "f").unwrap();
     assert_eq!(fs.walk(root, "f").err(), Some(FileSystemError::NotFound));
     assert_eq!(fs.stat(f).err(), Some(FileSystemError::Stale));
@@ -240,9 +250,9 @@ fn removed_node_becomes_stale() {
 #[test]
 fn ids_are_not_reused_after_remove() {
     let (fs, root) = ramfs();
-    let old = fs.create(root, "f", FILE, perms()).unwrap();
+    let old = fs.create(root, "f", FILE, perms(), OWNER).unwrap();
     fs.remove(root, "f").unwrap();
-    let new = fs.create(root, "f", FILE, perms()).unwrap();
+    let new = fs.create(root, "f", FILE, perms(), OWNER).unwrap();
     assert_ne!(old, new);
     assert_eq!(fs.stat(old).err(), Some(FileSystemError::Stale));
 }
@@ -250,8 +260,8 @@ fn ids_are_not_reused_after_remove() {
 #[test]
 fn non_empty_directory_cannot_be_removed() {
     let (fs, root) = ramfs();
-    let d = fs.create(root, "d", DIR, perms()).unwrap();
-    fs.create(d, "f", FILE, perms()).unwrap();
+    let d = fs.create(root, "d", DIR, perms(), OWNER).unwrap();
+    fs.create(d, "f", FILE, perms(), OWNER).unwrap();
     assert_eq!(fs.remove(root, "d").err(), Some(FileSystemError::NotEmpty));
     fs.remove(d, "f").unwrap();
     fs.remove(root, "d").unwrap();
@@ -261,7 +271,7 @@ fn non_empty_directory_cannot_be_removed() {
 #[test]
 fn set_stat_resizes_files() {
     let (fs, root) = ramfs();
-    let f = fs.create(root, "f", FILE, perms()).unwrap();
+    let f = fs.create(root, "f", FILE, perms(), OWNER).unwrap();
     fs.write(f, 0, b"hello").unwrap();
     fs.set_stat(
         f,
@@ -287,7 +297,13 @@ fn set_stat_resizes_files() {
 fn set_stat_size_on_non_file() {
     let (fs, root) = ramfs();
     let link = fs
-        .create(root, "l", NodeData::Symlink { target: "/".into() }, perms())
+        .create(
+            root,
+            "l",
+            NodeData::Symlink { target: "/".into() },
+            perms(),
+            OWNER,
+        )
         .unwrap();
     let size = StatChanges {
         size: Some(0),
@@ -306,7 +322,7 @@ fn set_stat_size_on_non_file() {
 #[test]
 fn set_stat_perms_and_modified() {
     let (fs, root) = ramfs();
-    let f = fs.create(root, "f", FILE, perms()).unwrap();
+    let f = fs.create(root, "f", FILE, perms(), OWNER).unwrap();
     let ro = Permissions::read_only();
     fs.set_stat(
         f,
@@ -325,7 +341,7 @@ fn set_stat_perms_and_modified() {
 #[test]
 fn rename_keeps_the_node() {
     let (fs, root) = ramfs();
-    let f = fs.create(root, "old", FILE, perms()).unwrap();
+    let f = fs.create(root, "old", FILE, perms(), OWNER).unwrap();
     fs.write(f, 0, b"data").unwrap();
     fs.set_stat(
         f,
@@ -352,8 +368,8 @@ fn rename_keeps_the_node() {
 #[test]
 fn rename_inside_subdirectory() {
     let (fs, root) = ramfs();
-    let d = fs.create(root, "d", DIR, perms()).unwrap();
-    let f = fs.create(d, "a", FILE, perms()).unwrap();
+    let d = fs.create(root, "d", DIR, perms(), OWNER).unwrap();
+    let f = fs.create(d, "a", FILE, perms(), OWNER).unwrap();
     fs.set_stat(
         f,
         &StatChanges {
@@ -369,14 +385,16 @@ fn rename_inside_subdirectory() {
 #[test]
 fn failed_set_stat_changes_nothing() {
     let (fs, root) = ramfs();
-    let a = fs.create(root, "a", FILE, perms()).unwrap();
-    fs.create(root, "b", FILE, perms()).unwrap();
+    let a = fs.create(root, "a", FILE, perms(), OWNER).unwrap();
+    fs.create(root, "b", FILE, perms(), OWNER).unwrap();
     fs.write(a, 0, b"hello").unwrap();
     let conflicting = StatChanges {
         name: Some("b".into()),
         size: Some(1),
         perms: Some(Permissions::read_only()),
         modified: None,
+        gid: None,
+        uid: None,
     };
     assert_eq!(
         fs.set_stat(a, &conflicting).err(),
@@ -390,7 +408,7 @@ fn failed_set_stat_changes_nothing() {
 #[test]
 fn invalid_renames() {
     let (fs, root) = ramfs();
-    let f = fs.create(root, "f", FILE, perms()).unwrap();
+    let f = fs.create(root, "f", FILE, perms(), OWNER).unwrap();
     for name in ["", "..", "a/b"] {
         let rename = StatChanges {
             name: Some(name.into()),
@@ -416,7 +434,7 @@ fn invalid_renames() {
 fn separate_attachments_are_independent_trees() {
     let a = RamFsProvider::attach("a", Unattached).unwrap();
     let b = RamFsProvider::attach("b", Unattached).unwrap();
-    a.create(a.root().unwrap(), "only-in-a", FILE, perms())
+    a.create(a.root().unwrap(), "only-in-a", FILE, perms(), OWNER)
         .unwrap();
     assert_eq!(
         b.walk(b.root().unwrap(), "only-in-a").err(),
@@ -432,8 +450,8 @@ fn separate_attachments_are_independent_trees() {
 fn vfs_paths_over_ramfs_root() {
     let mut vfs = vfs();
     let root = vfs.root();
-    let etc = vfs.create(root, "etc", DIR, perms()).unwrap();
-    let hosts = vfs.create(etc, "hosts", FILE, perms()).unwrap();
+    let etc = vfs.create(root, "etc", DIR, perms(), OWNER).unwrap();
+    let hosts = vfs.create(etc, "hosts", FILE, perms(), OWNER).unwrap();
     vfs.write(hosts, 0, b"127.0.0.1").unwrap();
 
     assert_eq!(vfs.resolve("/etc/hosts").unwrap(), hosts);
@@ -448,7 +466,7 @@ fn vfs_paths_over_ramfs_root() {
 fn vfs_follows_ramfs_symlinks() {
     let mut vfs = vfs();
     let root = vfs.root();
-    let f = vfs.create(root, "target", FILE, perms()).unwrap();
+    let f = vfs.create(root, "target", FILE, perms(), OWNER).unwrap();
     vfs.create(
         root,
         "abs",
@@ -456,6 +474,7 @@ fn vfs_follows_ramfs_symlinks() {
             target: "/target".into(),
         },
         perms(),
+        OWNER,
     )
     .unwrap();
     assert_eq!(vfs.resolve("/abs").unwrap(), f);
@@ -470,12 +489,13 @@ fn vfs_attaches_a_second_ramfs_at_an_attachment_node() {
         "tmp",
         NodeData::Attachment(spec("ramfs", "tmp")),
         perms(),
+        OWNER,
     )
     .unwrap();
 
     let tmp = vfs.resolve("/tmp").unwrap();
     assert_ne!(tmp.instance, root.instance);
-    let scratch = vfs.create(tmp, "scratch", FILE, perms()).unwrap();
+    let scratch = vfs.create(tmp, "scratch", FILE, perms(), OWNER).unwrap();
     assert_eq!(vfs.resolve("/tmp/scratch").unwrap(), scratch);
 
     // The file lives only in the attached instance, and `..` leads back to the root.

@@ -170,7 +170,9 @@ impl File {
         Ok(())
     }
 
+    /// Positions stay within `i64`, so they never look like an error to userspace.
     pub fn seek(&self, pos: SeekFrom) -> Result<u64> {
+        let valid = |offset: &u64| i64::try_from(*offset).is_ok();
         let offset = match pos {
             SeekFrom::Start(offset) => Some(offset),
             SeekFrom::End(delta) => {
@@ -180,15 +182,22 @@ impl File {
                     .ok_or(FileSystemError::Unsupported)?;
                 size.checked_add_signed(delta)
             }
+            // One atomic step: tasks sharing this file may be moving it.
             SeekFrom::Current(delta) => {
-                self.offset.load(Ordering::SeqCst).checked_add_signed(delta)
+                let add = |old: u64| old.checked_add_signed(delta).filter(valid);
+                return self
+                    .offset
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, add)
+                    .ok()
+                    .and_then(add)
+                    .ok_or(FileSystemError::InvalidArgument);
             }
         };
-        self.offset.store(
-            offset.ok_or(FileSystemError::InvalidArgument)?,
-            Ordering::SeqCst,
-        );
-        Ok(self.offset.load(Ordering::SeqCst))
+        let offset = offset
+            .filter(valid)
+            .ok_or(FileSystemError::InvalidArgument)?;
+        self.offset.store(offset, Ordering::SeqCst);
+        Ok(offset)
     }
 
     pub fn position(&self) -> u64 {

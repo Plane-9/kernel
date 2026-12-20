@@ -7,3 +7,6 @@ license.workspace = true
 [dependencies]
 spin.workspace = true
 fsp = { path = "../fsp" }
+
+[dev-dependencies]
+vfs = { path = "../vfs" }

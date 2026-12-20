@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! VFS tests against dummy providers. Run with `cargo test -p plane9-fs`.
+//! VFS tests against dummy providers. Run with `cargo test -p vfs`.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use plane9_fs::providers::ramfs::RamFsProvider;
+use ramfs::RamFsProvider;
 
-use plane9_fs::{
-    AttachSpec, Attaching, DirEntry, FileSystemError, FileSystemProvider, Metadata, Namespace,
-    NodeData, NodeId, NodeKind, NsOrdering, NsSource, Path, Permissions, PermissionsBits, Result,
-    RuleSource, StatChanges, Vfs, VfsBuilder,
+use fsp::{
+    AttachSpec, Attaching, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData,
+    NodeId, NodeKind, Owner, Permissions, PermissionsBits, Result, StatChanges,
 };
+use vfs::{Namespace, NsOrdering, NsSource, Path, RuleSource, Vfs, VfsBuilder};
 
 // ---------------------------------------------------------------------------
 // Dummy providers
@@ -27,6 +27,7 @@ const PERMS: Permissions = Permissions {
     group: ALL,
     other: ALL,
 };
+const OWNER: Owner = Owner { uid: 0, gid: 0 };
 
 /// One line of a test tree. Paths are relative to the provider's root.
 enum Entry {
@@ -174,6 +175,7 @@ impl FileSystemProvider for TreeFs {
             perms: PERMS,
             modified: None,
             generation: 0,
+            owner: OWNER,
         })
     }
 
@@ -243,6 +245,7 @@ impl FileSystemProvider for MinimalFs {
             perms: PERMS,
             modified: None,
             generation: 0,
+            owner: OWNER,
         })
     }
     fn read(&self, _node: NodeId, _offset: u64, _buf: &mut [u8]) -> Result<usize> {
@@ -579,6 +582,8 @@ fn unimplemented_methods_default_to_unsupported() {
     let min = vfs.resolve("/min").unwrap();
     let changes = StatChanges {
         perms: None,
+        uid: None,
+        gid: None,
         size: Some(0),
         modified: None,
         name: None,
@@ -588,7 +593,7 @@ fn unimplemented_methods_default_to_unsupported() {
         Some(FileSystemError::Unsupported)
     );
     assert_eq!(
-        vfs.create(min, "f", NodeData::File { size: None }, PERMS)
+        vfs.create(min, "f", NodeData::File { size: None }, PERMS, OWNER)
             .err(),
         Some(FileSystemError::Unsupported)
     );
@@ -611,8 +616,8 @@ fn unimplemented_methods_default_to_unsupported() {
 fn ns(vfs: &mut Vfs, rules: &[(NsOrdering, &str, &str)]) -> Namespace {
     let mut ns = Namespace::new();
     for &(ordering, target, source) in rules {
-        let target = vfs.locate_target_in(&ns, target).expect(target);
-        let source = vfs.locate_in(&ns, source).expect(source);
+        let target = vfs.locate_target_in(&ns, None, target).expect(target);
+        let source = vfs.locate_in(&ns, None, source).expect(source);
         ns.insert(
             &target,
             NsSource::Node(source.node),
@@ -624,7 +629,7 @@ fn ns(vfs: &mut Vfs, rules: &[(NsOrdering, &str, &str)]) -> Namespace {
 }
 
 fn read_in(vfs: &mut Vfs, ns: &Namespace, path: &str) -> String {
-    let node = vfs.locate_in(ns, path).expect(path).node;
+    let node = vfs.locate_in(ns, None, path).expect(path).node;
     String::from_utf8(vfs.read_to_end(node).unwrap()).unwrap()
 }
 
@@ -634,11 +639,14 @@ fn ns_replace_shadows_directory_and_keeps_path() {
     let ns = ns(&mut vfs, &[(NsOrdering::Replace, "/mnt", "/other")]);
     assert_eq!(read_in(&mut vfs, &ns, "/mnt/inside"), "other-data");
     assert_eq!(
-        vfs.locate_in(&ns, "/mnt/d").err(),
+        vfs.locate_in(&ns, None, "/mnt/d").err(),
         Some(FileSystemError::NotFound)
     );
     assert_eq!(
-        vfs.locate_in(&ns, "/mnt/inside").unwrap().path.to_string(),
+        vfs.locate_in(&ns, None, "/mnt/inside")
+            .unwrap()
+            .path
+            .to_string(),
         "/mnt/inside"
     );
 }
@@ -662,7 +670,7 @@ fn ns_before_tries_source_first_and_falls_back() {
     let mut vfs = vfs();
     let ns = ns(&mut vfs, &[(NsOrdering::Before, "/mnt", "/other")]);
     assert_eq!(read_in(&mut vfs, &ns, "/mnt/inside"), "other-data");
-    assert!(vfs.locate_in(&ns, "/mnt/d").is_ok());
+    assert!(vfs.locate_in(&ns, None, "/mnt/d").is_ok());
 }
 
 #[test]
@@ -685,7 +693,7 @@ fn ns_rules_compound() {
     );
     assert_eq!(read_in(&mut vfs, &ns, "/mnt/inside"), "other-data");
     assert_eq!(read_in(&mut vfs, &ns, "/mnt/x"), "hello");
-    assert!(vfs.locate_in(&ns, "/mnt/d").is_err());
+    assert!(vfs.locate_in(&ns, None, "/mnt/d").is_err());
 }
 
 #[test]
@@ -693,14 +701,14 @@ fn ns_void_hides_path() {
     let mut vfs = vfs();
     let ns = ns(&mut vfs, &[(NsOrdering::Void, "/mnt", "/mnt")]);
     assert_eq!(
-        vfs.locate_in(&ns, "/mnt").err(),
+        vfs.locate_in(&ns, None, "/mnt").err(),
         Some(FileSystemError::NotFound)
     );
     assert_eq!(
-        vfs.locate_in(&ns, "/mnt/inside").err(),
+        vfs.locate_in(&ns, None, "/mnt/inside").err(),
         Some(FileSystemError::NotFound)
     );
-    assert!(vfs.locate_in(&ns, "/mnt2/inside").is_err());
+    assert!(vfs.locate_in(&ns, None, "/mnt2/inside").is_err());
 }
 
 #[test]
@@ -735,7 +743,7 @@ fn ns_void_cannot_be_left_with_dotdot() {
     let mut vfs = vfs();
     let ns = ns(&mut vfs, &[(NsOrdering::Void, "/mnt", "/mnt")]);
     assert_eq!(
-        vfs.locate_in(&ns, "/mnt/../top").err(),
+        vfs.locate_in(&ns, None, "/mnt/../top").err(),
         Some(FileSystemError::NotFound)
     );
 }
@@ -753,7 +761,7 @@ fn ns_read_dir_merges_union_first_name_wins() {
     let mut vfs = vfs();
     let ns = ns(&mut vfs, &[(NsOrdering::After, "/mnt", "/other")]);
     // `inside` exists in both; only one is listed.
-    let mut listed = names(vfs.read_dir_in(&ns, "/mnt").unwrap());
+    let mut listed = names(vfs.read_dir_in(&ns, None, "/mnt").unwrap());
     listed.sort();
     assert_eq!(listed, ["d", "escape", "inside"]);
 }
@@ -768,13 +776,13 @@ fn ns_read_dir_hides_voided_entries() {
             (NsOrdering::Void, "/top", "/top"),
         ],
     );
-    let listed = names(vfs.read_dir_in(&ns, "/").unwrap());
+    let listed = names(vfs.read_dir_in(&ns, None, "/").unwrap());
     assert!(!listed.contains(&"mnt".into()));
     assert!(!listed.contains(&"top".into()));
     // Same instance as /mnt, but its own attachment node: still visible.
     assert!(listed.contains(&"a".into()));
     assert_eq!(
-        vfs.read_dir_in(&ns, "/mnt").err(),
+        vfs.read_dir_in(&ns, None, "/mnt").err(),
         Some(FileSystemError::NotFound)
     );
 }
@@ -785,7 +793,8 @@ fn ns_create_in_voided_path_is_denied() {
     let ns = ns(&mut vfs, &[(NsOrdering::Void, "/top", "/top")]);
     let path = Path::new("/top").unwrap();
     assert_eq!(
-        vfs.create_at_in(&ns, &path, file(), PERMS).err(),
+        vfs.create_at_in(&ns, None, &path, file(), PERMS, OWNER)
+            .err(),
         Some(FileSystemError::PermissionDenied)
     );
 }
@@ -801,7 +810,7 @@ fn ram_vfs() -> Vfs {
         ("/u1/x", file()),
         ("/u2/y", file()),
     ] {
-        vfs.create_at(&Path::new(path).unwrap(), data, PERMS)
+        vfs.create_at(&Path::new(path).unwrap(), data, PERMS, OWNER)
             .unwrap();
     }
     vfs
@@ -811,8 +820,15 @@ fn ram_vfs() -> Vfs {
 fn ns_create_goes_to_first_union_member() {
     let mut vfs = ram_vfs();
     let ns = ns(&mut vfs, &[(NsOrdering::Before, "/u1", "/u2")]);
-    vfs.create_at_in(&ns, &Path::new("/u1/new").unwrap(), file(), PERMS)
-        .unwrap();
+    vfs.create_at_in(
+        &ns,
+        None,
+        &Path::new("/u1/new").unwrap(),
+        file(),
+        PERMS,
+        OWNER,
+    )
+    .unwrap();
     assert!(vfs.resolve("/u2/new").is_ok());
     assert!(vfs.resolve("/u1/new").is_err());
 }
@@ -821,7 +837,8 @@ fn ns_create_goes_to_first_union_member() {
 fn ns_remove_finds_name_in_later_union_member() {
     let mut vfs = ram_vfs();
     let ns = ns(&mut vfs, &[(NsOrdering::After, "/u1", "/u2")]);
-    vfs.remove_at_in(&ns, &Path::new("/u1/y").unwrap()).unwrap();
+    vfs.remove_at_in(&ns, None, &Path::new("/u1/y").unwrap())
+        .unwrap();
     assert!(vfs.resolve("/u2/y").is_err());
     assert!(vfs.resolve("/u1/x").is_ok());
 }
@@ -837,7 +854,8 @@ fn ns_remove_refuses_shadowed_and_hides_voided() {
         ],
     );
     assert_eq!(
-        vfs.remove_at_in(&ns, &Path::new("/top").unwrap()).err(),
+        vfs.remove_at_in(&ns, None, &Path::new("/top").unwrap())
+            .err(),
         Some(FileSystemError::PermissionDenied)
     );
     assert!(vfs.resolve("/top").is_ok());

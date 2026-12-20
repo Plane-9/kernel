@@ -375,6 +375,14 @@ impl Vfs {
         while let Some(name) = components.next() {
             let follow = follow_last || components.peek().is_some();
 
+            // As on Linux, only a directory has a `.` and a `..`.
+            if matches!(name, "." | "..")
+                && let Some(level) = route.levels.last()
+                && !matches!(self.stat(level.node)?.kind, NodeData::Directory)
+            {
+                return Err(FileSystemError::NotADirectory);
+            }
+
             match name {
                 "." => continue,
                 ".." => {

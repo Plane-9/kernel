@@ -9,7 +9,7 @@ mod server;
 
 pub use file::*;
 
-use alloc::{string::String, sync::Arc, vec::Vec};
+use alloc::{format, string::String, sync::Arc, vec::Vec};
 use fsp::{
     AttachSpec, Credentials, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData,
     Owner, Permissions, Result, StatChanges,
@@ -293,6 +293,66 @@ pub fn rename(old_path: &Path, new_path: &Path) -> Result<()> {
         }
 
         vfs.rename(old_parent, old_name, new_parent, new_name)
+    })
+}
+
+/// A path given by user code, ready for the functions above.
+pub struct UserPath {
+    /// The real directory holding the last component, joined with that component,
+    /// which is not followed if it is a symlink.
+    pub path: Path,
+    /// The text ended in `/`, `.` or `..`, so it can only name a directory.
+    pub dir_only: bool,
+    /// The text ended in `.` or `..`, which cannot be removed or renamed.
+    pub dot: bool,
+}
+
+/// Resolves `text` as Linux does: relative to the working directory, with `..`
+/// applied to the directory actually reached, not to the text.
+pub fn user_path(text: &str) -> Result<UserPath> {
+    if text.is_empty() {
+        return Err(FileSystemError::NotFound);
+    }
+    let full = if text.starts_with('/') {
+        String::from(text)
+    } else {
+        format!("{}/{}", task::cwd(), text)
+    };
+
+    let trimmed = full.trim_end_matches('/');
+    let (parent, name) = trimmed.rsplit_once('/').unwrap_or(("", ""));
+    let dot = matches!(name, "." | "..");
+    let dir_only = dot || text.ends_with('/');
+
+    let locate = |path: &str| with_ns(|vfs, ns, cred| vfs.locate_in(ns, cred, path));
+    let path = if name.is_empty() {
+        Path::root()
+    } else if dot {
+        locate(trimmed)?.path
+    } else {
+        let parent = locate(if parent.is_empty() { "/" } else { parent })?;
+        if !stat_for(parent.node)?.is_dir() {
+            return Err(FileSystemError::NotADirectory);
+        }
+        parent.path.join(name)
+    };
+
+    Ok(UserPath {
+        path,
+        dir_only,
+        dot,
+    })
+}
+
+/// The real path of the directory at the absolute `path`, if it may be entered.
+pub fn enter_dir(path: &str) -> Result<Path> {
+    with_ns(|vfs, ns, cred| {
+        let located = vfs.locate_in(ns, cred, path)?;
+        if !vfs.stat(located.node)?.is_dir() {
+            return Err(FileSystemError::NotADirectory);
+        }
+        vfs.check(cred, located.node, Credentials::EXEC)?;
+        Ok(located.path)
     })
 }
 

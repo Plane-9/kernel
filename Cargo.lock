@@ -748,6 +748,7 @@ version = "0.1.0"
 dependencies = [
  "fsp",
  "spin",
+ "vfs",
 ]
 
 [[package]]
@@ -1136,6 +1137,7 @@ name = "vfs"
 version = "0.1.0"
 dependencies = [
  "fsp",
+ "ramfs",
  "spin",
 ]
 

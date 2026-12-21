@@ -5,8 +5,6 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use ramfs::RamFsProvider;
-
 use fsp::{
     AttachSpec, Attaching, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData,
     NodeId, NodeKind, Owner, Permissions, PermissionsBits, Result, StatChanges,
@@ -71,6 +69,7 @@ fn layout(name: &str) -> Option<&'static [Entry]> {
             Dir("d"),
             Link("escape", "/top"),
         ],
+        "writable" => &[Dir("u1"), Dir("u2"), File("u1/x", ""), File("u2/y", "")],
         "other" => &[File("inside", "other-data")],
         _ => return None,
     })
@@ -223,6 +222,49 @@ impl FileSystemProvider for TreeFs {
         }
         content[offset as usize..end].copy_from_slice(buf);
         Ok(buf.len())
+    }
+
+    fn create(
+        &self,
+        parent: NodeId,
+        name: &str,
+        data: NodeData,
+        _perms: Permissions,
+        _owner: Owner,
+    ) -> Result<NodeId> {
+        let mut nodes = self.nodes.lock().unwrap();
+        let id = nodes.len();
+        let TreeData::Dir(children) = nodes
+            .get_mut(parent.0 as usize)
+            .ok_or(FileSystemError::Stale)?
+        else {
+            return Err(FileSystemError::NotADirectory);
+        };
+        if children.contains_key(name) {
+            return Err(FileSystemError::InvalidArgument);
+        }
+        children.insert(name.to_string(), id);
+        nodes.push(match data {
+            NodeData::Directory => TreeData::Dir(BTreeMap::new()),
+            NodeData::File { .. } => TreeData::File(Vec::new()),
+            NodeData::Symlink { target } => TreeData::Link(target),
+            NodeData::Attachment(spec) => TreeData::Attach(spec),
+        });
+        Ok(NodeId(id as u64))
+    }
+
+    fn remove(&self, parent: NodeId, name: &str) -> Result<()> {
+        let mut nodes = self.nodes.lock().unwrap();
+        let TreeData::Dir(children) = nodes
+            .get_mut(parent.0 as usize)
+            .ok_or(FileSystemError::Stale)?
+        else {
+            return Err(FileSystemError::NotADirectory);
+        };
+        children
+            .remove(name)
+            .map(|_| ())
+            .ok_or(FileSystemError::NotFound)
     }
 }
 
@@ -799,21 +841,11 @@ fn ns_create_in_voided_path_is_denied() {
     );
 }
 
-/// A writable tree: `/u1/x` and `/u2/y` on ramfs.
+/// A writable tree: `/u1/x` and `/u2/y`.
 fn ram_vfs() -> Vfs {
-    let mut builder = VfsBuilder::new();
-    builder.register::<RamFsProvider>("ramfs");
-    let mut vfs = builder.build(spec("ramfs", "")).unwrap();
-    for (path, data) in [
-        ("/u1", NodeData::Directory),
-        ("/u2", NodeData::Directory),
-        ("/u1/x", file()),
-        ("/u2/y", file()),
-    ] {
-        vfs.create_at(&Path::new(path).unwrap(), data, PERMS, OWNER)
-            .unwrap();
-    }
-    vfs
+    builder()
+        .build(spec("tree", "writable"))
+        .expect("writable tree builds")
 }
 
 #[test]

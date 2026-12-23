@@ -17,6 +17,7 @@ members = [
     "crates/execution/sched", 
     "crates/execution/userbin",
     "crates/execution/time",
+    "crates/net/net",
     "crates/abi",
 ]
 default-members = ["."]

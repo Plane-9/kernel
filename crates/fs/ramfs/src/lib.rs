@@ -70,6 +70,18 @@ impl FileSystemProvider for RamFsProvider {
     fn set_stat(&self, node: NodeId, changes: &StatChanges) -> Result<()> {
         self.inner.lock().set_stat(node, changes)
     }
+
+    fn rename(
+        &self,
+        old_parent: NodeId,
+        old_name: &str,
+        new_parent: NodeId,
+        new_name: &str,
+    ) -> Result<()> {
+        self.inner
+            .lock()
+            .rename(old_parent, old_name, new_parent, new_name)
+    }
 }
 
 enum Content {
@@ -288,6 +300,49 @@ impl RamFs {
         }
         self.children_mut(parent)?.remove(name);
         self.nodes.remove(&id);
+        Ok(())
+    }
+
+    /// Moves an entry, replacing a file or an empty directory already there.
+    fn rename(
+        &mut self,
+        old_parent: NodeId,
+        old_name: &str,
+        new_parent: NodeId,
+        new_name: &str,
+    ) -> Result<()> {
+        validate_name(new_name)?;
+        let id = self.walk(old_parent, old_name)?;
+        let existing = self.children(new_parent)?.get(new_name).copied();
+        let is_dir = self.node(id)?.kind() == NodeKind::Directory;
+        if is_dir {
+            // A directory can't move inside itself.
+            let mut current = new_parent;
+            while current != Self::ROOT {
+                if current == id {
+                    return Err(FileSystemError::InvalidArgument);
+                }
+                current = self.node(current)?.parent;
+            }
+        }
+        if let Some(existing) = existing {
+            if existing == id {
+                return Ok(());
+            }
+            match &self.node(existing)?.content {
+                Content::Directory(_) if !is_dir => return Err(FileSystemError::IsADirectory),
+                Content::Directory(children) if !children.is_empty() => {
+                    return Err(FileSystemError::NotEmpty);
+                }
+                Content::Directory(_) => {}
+                _ if is_dir => return Err(FileSystemError::NotADirectory),
+                _ => {}
+            }
+            self.nodes.remove(&existing);
+        }
+        self.children_mut(old_parent)?.remove(old_name);
+        self.children_mut(new_parent)?.insert(new_name.into(), id);
+        self.node_mut(id)?.parent = new_parent;
         Ok(())
     }
 

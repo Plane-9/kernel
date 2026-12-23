@@ -782,28 +782,26 @@ impl Vfs {
         if old_parent.instance != new_parent.instance {
             return Err(FileSystemError::CrossFsp);
         }
-        if old_parent == new_parent {
-            if old_name == new_name {
-                return Ok(());
-            }
-
-            let file = self
-                .provider(old_parent.instance)?
-                .walk(old_parent.id, old_name)?;
-            self.set_stat(
-                Node {
-                    instance: old_parent.instance,
-                    id: file,
-                },
-                &StatChanges {
-                    name: Some(new_name.to_string()),
-                    ..Default::default()
-                },
-            )?;
+        if old_parent == new_parent && old_name == new_name {
             return Ok(());
         }
-        self.provider(old_parent.instance)?
-            .rename(old_parent.id, old_name, new_parent.id, new_name)
+        let provider = self.provider(old_parent.instance)?;
+        let renamed = provider.rename(old_parent.id, old_name, new_parent.id, new_name);
+        if renamed != Err(FileSystemError::Unsupported) || old_parent != new_parent {
+            return renamed;
+        }
+        // A provider without `rename` may still change a name in place.
+        let file = provider.walk(old_parent.id, old_name)?;
+        self.set_stat(
+            Node {
+                instance: old_parent.instance,
+                id: file,
+            },
+            &StatChanges {
+                name: Some(new_name.to_string()),
+                ..Default::default()
+            },
+        )
     }
 
     /// Reads a whole file. Works for files whose size is unknown (`size: None`), since it

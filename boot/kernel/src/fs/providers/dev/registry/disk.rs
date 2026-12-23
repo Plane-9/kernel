@@ -1,29 +1,34 @@
-use alloc::{collections::BTreeMap, format, string::String, sync::Arc, vec, vec::Vec};
+use alloc::{
+    format,
+    string::{String, ToString},
+    sync::Arc,
+    vec,
+    vec::Vec,
+};
 use block::{BlockDevice, read_mbr};
 use fsp::{FileSystemError, Permissions, Result};
+use spin::RwLock;
 
-use crate::fs::providers::dev::Device;
+use crate::fs::providers::dev::{
+    prot::{Control, ControlRequest, DataCtrlProtocol},
+    scheme::DeviceIndexingScheme,
+};
 
-const FILES: &[&str] = &["data", "ctrl"];
-const DATA: usize = 0;
-const CTRL: usize = 1;
-
-static NEXT: spin::Mutex<BTreeMap<&'static str, u32>> = spin::Mutex::new(BTreeMap::new());
-static DISKS: spin::Mutex<BTreeMap<String, Arc<dyn BlockDevice>>> =
-    spin::Mutex::new(BTreeMap::new());
+static DISKS: RwLock<DeviceIndexingScheme<Arc<dyn BlockDevice>>> =
+    RwLock::new(DeviceIndexingScheme::new());
 
 pub fn disks() -> Vec<(String, Arc<dyn BlockDevice>)> {
     DISKS
-        .lock()
-        .iter()
-        .map(|(name, disk)| (name.clone(), disk.clone()))
+        .read()
+        .entries()
+        .map(|(name, disk)| (name.to_string(), disk))
         .collect()
 }
 
 /// Accepts "blk0p1" or "/dev/blk0p1".
 pub fn find_disk(name: &str) -> Option<Arc<dyn BlockDevice>> {
     let name = name.strip_prefix("/dev/").unwrap_or(name);
-    DISKS.lock().get(name).cloned()
+    DISKS.read().get(name)
 }
 
 struct Storage {
@@ -41,40 +46,30 @@ impl Storage {
     }
 }
 
-impl Device for Storage {
-    fn files(&self) -> Option<&'static [&'static str]> {
-        Some(FILES)
+impl DataCtrlProtocol for Storage {
+    fn data_permisions(&self) -> Permissions {
+        Permissions::from_octal(if self.disk.read_only() { 0o400 } else { 0o600 })
     }
 
-    fn size(&self, file: usize) -> Option<u64> {
-        (file == DATA).then(|| self.size_bytes())
+    fn data_size(&self) -> u64 {
+        self.size_bytes()
     }
 
-    fn perms(&self, file: usize) -> Permissions {
-        Permissions::from_octal(match file {
-            DATA if self.disk.read_only() => 0o400,
-            DATA => 0o600,
-            _ => 0o444,
-        })
+    fn ctrl_read(&self) -> Control {
+        let mut info = Control::new();
+        info.add("blocks", Some(&self.disk.block_count().to_string()));
+        info.add("blocksize", Some(&self.disk.block_size().to_string()));
+        info
     }
 
-    fn read(&self, file: usize, offset: u64, buf: &mut [u8]) -> Result<usize> {
+    fn ctrl_write(&self, _requests: Vec<ControlRequest>) -> Result<()> {
+        Err(FileSystemError::Unsupported)
+    }
+
+    fn data_read(&self, offset: u64, buf: &mut [u8]) -> Result<usize> {
         let block = self.disk.block_size();
-
-        if file == CTRL {
-            let info: String = format!(
-                "blocks {}\nblocksize {}\n",
-                self.disk.block_count(),
-                self.disk.block_size()
-            );
-            let rest = info.as_bytes().get(offset as usize..).unwrap_or(&[]);
-            let n = rest.len().min(buf.len());
-            buf[..n].copy_from_slice(&rest[..n]);
-            return Ok(n);
-        }
-
         let len = self.clamp(offset, buf.len());
-        let mut bounce = vec![0; len];
+        let mut bounce = vec![0; block];
         let mut done = 0;
         while done < len {
             let pos = offset + done as u64;
@@ -95,8 +90,8 @@ impl Device for Storage {
         Ok(len)
     }
 
-    fn write(&self, file: usize, offset: u64, buf: &[u8]) -> Result<usize> {
-        if file != DATA || self.disk.read_only() {
+    fn data_write(&self, offset: u64, buf: &[u8]) -> Result<usize> {
+        if self.disk.read_only() {
             return Err(FileSystemError::Unsupported);
         }
         let block = self.disk.block_size();
@@ -126,34 +121,28 @@ impl Device for Storage {
     }
 }
 
-pub fn register_disk(prefix: &'static str, disk: Arc<dyn BlockDevice>) -> Result<String> {
+pub fn register_disk(prefix: &str, disk: Arc<dyn BlockDevice>) -> Result<String> {
     if disk.block_size() < 512 {
         return Err(FileSystemError::InvalidArgument);
     }
-    let index = {
-        let mut next = NEXT.lock();
-        let slot = next.entry(prefix).or_insert(0);
-        let index = *slot;
-        *slot += 1;
-        index
-    };
-    let name = format!("{prefix}{index}");
     let write_lock = Arc::new(spin::Mutex::new(()));
-
-    let add = |name: &str, disk: Arc<dyn BlockDevice>| -> Result<()> {
-        let write_lock = write_lock.clone();
-        let storage = Storage {
-            disk: disk.clone(),
-            write_lock,
-        };
-        super::register(name, Arc::new(storage))?;
-        DISKS.lock().insert(String::from(name), disk);
-        Ok(())
+    let storage = |disk: Arc<dyn BlockDevice>| {
+        Arc::new(Storage {
+            disk,
+            write_lock: write_lock.clone(),
+        })
     };
 
-    add(&name, disk.clone())?;
+    let name = DISKS
+        .write()
+        .register(prefix, "", disk.clone(), storage(disk.clone()))?;
     for (number, partition) in read_mbr(&disk)? {
-        add(&format!("{name}p{number}"), Arc::new(partition))?;
+        let partition: Arc<dyn BlockDevice> = Arc::new(partition);
+        DISKS.write().register_unindexed(
+            &format!("{name}p{number}"),
+            partition.clone(),
+            storage(partition),
+        )?;
     }
     Ok(name)
 }

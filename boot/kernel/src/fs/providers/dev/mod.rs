@@ -2,7 +2,9 @@
 //! Attached to /dev
 
 mod node;
+pub mod prot;
 mod registry;
+pub mod scheme;
 
 pub use registry::disk::{disks, find_disk, register_disk};
 

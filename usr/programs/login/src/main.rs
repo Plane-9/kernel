@@ -26,10 +26,10 @@ const MAX_NAME: usize = 32;
 fn main() {
     // A login that died while reading a password must not leave the next one blind.
     set_echo(true);
-    console(b"raw off");
-    console(b"sig on");
-    console(b"crnl on");
-    console(b"cursor block");
+    console(b"raw=off");
+    console(b"sig=on");
+    console(b"crnl=on");
+    console(b"cursor=block");
     let user = match has_key(0) {
         Ok(true) => log_in(),
         Ok(false) => first_key(),
@@ -53,7 +53,17 @@ fn main() {
     for arg in env::args().skip(1) {
         args.push(arg);
     }
-    if let Err(e) = sys::exec(&shell, &args) {
+    let ours = ["HOME=", "USER=", "SHELL="];
+    let set = [
+        format!("HOME={}", home),
+        format!("USER={}", user),
+        format!("SHELL={}", shell),
+    ];
+    let mut vars: Vec<&str> = env::vars()
+        .filter(|var| !ours.iter().any(|name| var.starts_with(name)))
+        .collect();
+    vars.extend(set.iter().map(String::as_str));
+    if let Err(e) = sys::exec_with_env(&shell, &args, &vars) {
         eprintln!("login: cannot run {}: {}", shell, e);
         sys::exit(1);
     }
@@ -156,7 +166,7 @@ fn prompt_hidden(name: &str) -> String {
 }
 
 fn set_echo(on: bool) {
-    console(if on { b"echo on" } else { b"echo off" });
+    console(if on { b"echo=on" } else { b"echo=off" });
 }
 
 fn console(command: &[u8]) {

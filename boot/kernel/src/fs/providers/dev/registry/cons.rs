@@ -1,12 +1,20 @@
 use crate::cons;
-use alloc::{collections::VecDeque, format, string::String, sync::Arc};
+use alloc::{
+    collections::VecDeque,
+    string::{String, ToString},
+    sync::Arc,
+};
 use console::CursorShape;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{
     fs::{
         FileSystemError, Result,
-        providers::dev::{Device, registry},
+        providers::dev::{
+            Device,
+            prot::{Control, ControlRequest},
+            registry,
+        },
     },
     input::{self, Key, Keyboard},
 };
@@ -25,14 +33,14 @@ pub struct Cons {
     mode: Arc<Mode>,
 }
 
-/// `/dev/consctl`: `echo on|off` shows or hides what is typed, as for passwords;
-/// `raw on|off` reads keys as they are pressed instead of edited lines;
-/// `crnl on|off` picks `\n` or `\r` for Enter in raw mode;
-/// `sig on|off` lets Ctrl+C interrupt, or be read as a key;
-/// `cursor off|block|line|underline` sets how the cursor is drawn;
-/// `fg G` makes Ctrl+C interrupt process group G, `fg 0` stops it.
+/// `/dev/consctl`: `echo=on|off` shows or hides what is typed, as for passwords;
+/// `raw=on|off` reads keys as they are pressed instead of edited lines;
+/// `crnl=on|off` picks `\n` or `\r` for Enter in raw mode;
+/// `sig=on|off` lets Ctrl+C interrupt, or be read as a key;
+/// `cursor=off|block|line|underline` sets how the cursor is drawn;
+/// `fg=G` makes Ctrl+C interrupt process group G, `fg=0` stops it.
 ///
-/// Reading it gives those settings and the console's size, one `key value` per line:
+/// Reading it gives those settings and the console's size, one `key=value` per line:
 /// `rows` and `cols` in cells, `cell_width`, `cell_height`, `width` and `height` in pixels.
 pub struct ConsCtl {
     mode: Arc<Mode>,
@@ -145,22 +153,20 @@ impl Device for ConsCtl {
             .find(|(_, shape)| *shape == cons::cursor_shape())
             .map_or("off", |(name, _)| name);
         let size = cons::geometry();
-        let state = format!(
-            "echo {}\nraw {}\ncrnl {}\nsig {}\ncursor {}\nfg {}\n\
-             rows {}\ncols {}\ncell_width {}\ncell_height {}\nwidth {}\nheight {}\n",
-            on(self.mode.echo.load(Ordering::Relaxed)),
-            on(self.mode.raw.load(Ordering::Relaxed)),
-            on(self.mode.crnl.load(Ordering::Relaxed)),
-            on(input::signals()),
-            cursor,
-            input::foreground(),
-            size.rows,
-            size.cols,
-            size.cell_width,
-            size.cell_height,
-            size.width,
-            size.height,
-        );
+        let mut state = Control::new();
+        state.add("echo", Some(on(self.mode.echo.load(Ordering::Relaxed))));
+        state.add("raw", Some(on(self.mode.raw.load(Ordering::Relaxed))));
+        state.add("crnl", Some(on(self.mode.crnl.load(Ordering::Relaxed))));
+        state.add("sig", Some(on(input::signals())));
+        state.add("cursor", Some(cursor));
+        state.add("fg", Some(&input::foreground().to_string()));
+        state.add("rows", Some(&size.rows.to_string()));
+        state.add("cols", Some(&size.cols.to_string()));
+        state.add("cell_width", Some(&size.cell_width.to_string()));
+        state.add("cell_height", Some(&size.cell_height.to_string()));
+        state.add("width", Some(&size.width.to_string()));
+        state.add("height", Some(&size.height.to_string()));
+        let state = state.build();
         let rest = state.as_bytes().get(offset as usize..).unwrap_or_default();
         let n = rest.len().min(buf.len());
         buf[..n].copy_from_slice(&rest[..n]);
@@ -169,25 +175,28 @@ impl Device for ConsCtl {
 
     fn write(&self, _file: usize, _offset: u64, buf: &[u8]) -> Result<usize> {
         let command = core::str::from_utf8(buf).map_err(|_| FileSystemError::InvalidData)?;
-        match command.trim().split_once(' ') {
-            Some(("fg", group)) => input::set_foreground(
-                group
-                    .parse()
-                    .map_err(|_| FileSystemError::InvalidArgument)?,
-            ),
-            None if command.trim() == "fg" => input::set_foreground(0),
-            Some(("echo", value)) => self.mode.echo.store(switch(value)?, Ordering::Relaxed),
-            Some(("raw", value)) => self.mode.raw.store(switch(value)?, Ordering::Relaxed),
-            Some(("crnl", value)) => self.mode.crnl.store(switch(value)?, Ordering::Relaxed),
-            Some(("sig", value)) => input::set_signals(switch(value)?),
-            Some(("cursor", name)) => {
-                let (_, shape) = SHAPES
-                    .iter()
-                    .find(|(shape, _)| *shape == name)
-                    .ok_or(FileSystemError::InvalidArgument)?;
-                cons::set_cursor_shape(*shape);
+        for request in ControlRequest::parse(command) {
+            let value = request.value.as_deref().unwrap_or_default();
+            match request.key.as_str() {
+                "fg" if value.is_empty() => input::set_foreground(0),
+                "fg" => input::set_foreground(
+                    value
+                        .parse()
+                        .map_err(|_| FileSystemError::InvalidArgument)?,
+                ),
+                "echo" => self.mode.echo.store(switch(value)?, Ordering::Relaxed),
+                "raw" => self.mode.raw.store(switch(value)?, Ordering::Relaxed),
+                "crnl" => self.mode.crnl.store(switch(value)?, Ordering::Relaxed),
+                "sig" => input::set_signals(switch(value)?),
+                "cursor" => {
+                    let (_, shape) = SHAPES
+                        .iter()
+                        .find(|(shape, _)| *shape == value)
+                        .ok_or(FileSystemError::InvalidArgument)?;
+                    cons::set_cursor_shape(*shape);
+                }
+                _ => return Err(FileSystemError::InvalidArgument),
             }
-            _ => return Err(FileSystemError::InvalidArgument),
         }
         Ok(buf.len())
     }

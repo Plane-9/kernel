@@ -149,7 +149,7 @@ impl Shell {
 
         let previous = group.map(|group| {
             let previous = foreground();
-            console_control(&format!("fg {}", group));
+            console_control(&format!("fg={}", group));
             previous
         });
         let mut status = 0;
@@ -162,9 +162,9 @@ impl Shell {
             };
         }
         if let Some(previous) = previous {
-            console_control(&format!("fg {}", previous));
+            console_control(&format!("fg={}", previous));
             // A job that died in another mode must not leave the shell in it.
-            for mode in ["raw off", "sig on", "crnl on", "echo on"] {
+            for mode in ["raw=off", "sig=on", "crnl=on", "echo=on"] {
                 console_control(mode);
             }
         }

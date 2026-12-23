@@ -7,6 +7,7 @@ mod registry;
 pub mod scheme;
 
 pub use registry::disk::{disks, find_disk, register_disk};
+pub use registry::net::{NetworkInterface, NetworkStats, find_net, nets, register_net};
 
 use alloc::{
     string::{String, ToString},

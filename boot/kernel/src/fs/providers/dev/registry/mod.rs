@@ -1,5 +1,6 @@
 mod cons;
 pub(super) mod disk;
+pub(super) mod net;
 mod null;
 mod random;
 mod time;

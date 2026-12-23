@@ -89,6 +89,39 @@ impl File {
         })
     }
 
+    /// The `abi::poll_events` that are ready, and for files that do not announce changes,
+    /// how many milliseconds to wait before asking again.
+    pub fn poll(&self) -> Result<(i16, Option<u64>)> {
+        match &self.backend {
+            Backend::Pipe(end) => Ok((end.poll(), None)),
+            Backend::Server(end) => Ok((end.poll(), None)),
+            Backend::Node(_, node) => {
+                let provider = fs::provider_of(*node)?;
+                let ready = provider.poll(node.id)? as i16;
+                Ok((ready, Some(provider.poll_period())))
+            }
+        }
+    }
+
+    /// Reads at `offset`, leaving the position alone.
+    pub fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize> {
+        self.require(self.mode.is_read())?;
+        let node = self.vfs_node()?;
+        fs::provider_of(node)?.read(node.id, offset, buf)
+    }
+
+    /// Writes at `offset`, or at the end if the file appends, leaving the position alone.
+    pub fn write_at(&self, offset: u64, buf: &[u8]) -> Result<usize> {
+        self.require(self.mode.is_write())?;
+        let node = self.vfs_node()?;
+        let provider = fs::provider_of(node)?;
+        let offset = match self.append {
+            true => provider.stat(node.id)?.size().unwrap_or(0),
+            false => offset,
+        };
+        provider.write(node.id, offset, buf)
+    }
+
     pub fn read(&self, buf: &mut [u8]) -> Result<usize> {
         self.require(self.mode.is_read())?;
         let node = match &self.backend {

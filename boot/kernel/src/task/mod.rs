@@ -30,7 +30,7 @@ mod sleep;
 mod switch;
 
 pub use sched::{Children, Fd, KILLED, KillError, Select, Share, State, TaskInfo};
-pub use sleep::{sleep, wake_expired};
+pub use sleep::{sleep, wake_at, wake_expired};
 
 pub type FdTable = sched::FdTable<File>;
 type Resources = sched::Resources<File>;
@@ -231,6 +231,13 @@ enum Start {
     },
 }
 
+/// Whether the creator's process can wait for a new task.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Waitable {
+    Yes,
+    No,
+}
+
 /// User registers the switch does not keep on the stack.
 struct UserRegs {
     fs_base: u64,
@@ -257,6 +264,7 @@ impl UserRegs {
 fn insert_task(
     name: &str,
     start: Start,
+    waitable: Waitable,
     res: Resources,
     space: Option<Arc<AddressSpace>>,
     entry: Option<Box<dyn FnOnce() + Send>>,
@@ -274,8 +282,10 @@ fn insert_task(
         fs_base,
         fpu,
     };
-    let mut task = Task::new(name, Some(current()), hw);
-    let group = with(|s| s.group_of(s.current_task().process()));
+    let creator = with(|s| s.current_task().process());
+    let parent = (waitable == Waitable::Yes).then_some(creator);
+    let mut task = Task::new(name, parent, hw);
+    let group = with(|s| s.group_of(creator));
     task = match (start, group) {
         (Start::Thread(process), _) => task.joining(process),
         // The kernel's children each lead their own group.
@@ -291,6 +301,7 @@ fn spawn_task(name: &str, res: Resources, f: impl FnOnce() + Send + 'static) -> 
     insert_task(
         name,
         start,
+        Waitable::Yes,
         res,
         None,
         Some(Box::new(f)),
@@ -321,6 +332,7 @@ pub fn spawn_user_with_fds(
     insert_task(
         name,
         Start::Process { new_group: false },
+        Waitable::Yes,
         resources().with_fds(fds),
         Some(space),
         None,
@@ -333,6 +345,7 @@ pub fn fork_current(
     space: Arc<AddressSpace>,
     share: Share,
     new_group: bool,
+    waitable: Waitable,
     frame: &TrapFrame,
 ) -> Option<u64> {
     let res = resources().fork(share);
@@ -343,6 +356,7 @@ pub fn fork_current(
     let id = insert_task(
         &name,
         start,
+        waitable,
         res,
         Some(space),
         None,
@@ -354,16 +368,17 @@ pub fn fork_current(
 }
 
 /// A new thread of the current process: it shares everything but its registers.
-pub fn spawn_thread(frame: &TrapFrame) -> Option<u64> {
+pub fn spawn_thread(fs_base: u64, waitable: Waitable, frame: &TrapFrame) -> Option<u64> {
     let me = info(current())?;
     insert_task(
         &me.name,
         Start::Thread(me.process),
+        waitable,
         resources(),
         space(),
         None,
         new_user_stack(frame)?,
-        UserRegs::inherited(0),
+        UserRegs::inherited(fs_base),
     )
 }
 
@@ -530,6 +545,17 @@ pub fn children_of(id: u64) -> Vec<u64> {
     try_with(|s| s.children(id)).unwrap_or_default()
 }
 
+/// Gives the current task its own descriptor table, leaving the one it shared.
+pub fn unshare_fds() {
+    let copy = fds().lock().clone();
+    let copy = Arc::new(Mutex::new(copy));
+    let old = with(|s| {
+        let id = s.current();
+        core::mem::replace(&mut s.get_mut(id).unwrap().data.res.fds, copy)
+    });
+    drop(old);
+}
+
 pub fn replace_current_space(
     new_space: Arc<AddressSpace>,
 ) -> Result<Arc<AddressSpace>, Arc<AddressSpace>> {
@@ -610,6 +636,10 @@ impl WaitQueue {
             interrupts::enable();
         }
         value
+    }
+
+    pub fn forget(&self, id: u64) {
+        without_interrupts(|| self.waiters.lock().retain(|&waiter| waiter != id));
     }
 
     /// Safe in IRQ handlers.

@@ -1,4 +1,4 @@
-use abi::{CURRENT_OFFSET, Stat, StatChanges, sysnum};
+use abi::{CURRENT_OFFSET, SpawnArgs, Stat, StatChanges, sysnum};
 
 use crate::error::{Result, check};
 
@@ -180,35 +180,39 @@ pub fn brk(new: u64) -> Result<u64> {
 }
 
 pub fn spawn(path: &str, args: &[&str], fds: &[(u64, u64)]) -> Result<u64> {
-    let bytes = path.as_bytes();
-    let nul_sep = to_null_separated(args, true);
-    let fds_ptr = fds.as_ptr() as u64;
-    let fds_len = fds.len() as u64;
+    let args = to_null_separated(args, true);
+    let env = current_env();
+    let request = SpawnArgs {
+        size: size_of::<SpawnArgs>() as u64,
+        path: path.as_ptr() as u64,
+        path_len: path.len() as u64,
+        args: args.as_ptr() as u64,
+        args_len: args.len() as u64,
+        env: env.as_ptr() as u64,
+        env_len: env.len() as u64,
+        fdmap: fds.as_ptr() as u64,
+        fdmap_len: size_of_val(fds) as u64,
+    };
+    check(unsafe { syscall3(sysnum::SPAWN, &raw const request as u64, 0, 0) })
+}
 
-    check(unsafe {
-        syscall6(
-            sysnum::SPAWN,
-            bytes.as_ptr() as u64,
-            bytes.len() as u64,
-            nul_sep.as_ptr() as u64,
-            nul_sep.len() as u64,
-            fds_ptr,
-            fds_len,
-        )
-    })
+pub fn current_env() -> alloc::string::String {
+    let vars: alloc::vec::Vec<&str> = crate::env::vars().collect();
+    to_null_separated(&vars, true)
 }
 
 #[cfg(feature = "spawn")]
-pub fn exec(path: &str, args: &[&str]) -> Result<()> {
-    let bytes = path.as_bytes();
-    let nul_sep = to_null_separated(args, true);
+pub fn exec(path: &str, args: &[&str], env: &str) -> Result<()> {
+    let args = to_null_separated(args, true);
     check::<u64>(unsafe {
-        syscall4(
+        syscall6(
             sysnum::EXEC,
-            bytes.as_ptr() as u64,
-            bytes.len() as u64,
-            nul_sep.as_ptr() as u64,
-            nul_sep.len() as u64,
+            path.as_ptr() as u64,
+            path.len() as u64,
+            args.as_ptr() as u64,
+            args.len() as u64,
+            env.as_ptr() as u64,
+            env.len() as u64,
         )
     })?;
     Ok(())
@@ -371,4 +375,9 @@ fn to_null_separated<T: AsRef<str>>(args: &[T], null_terminated: bool) -> alloc:
         }
     }
     nul_sep
+}
+
+pub fn poll(fds: &mut [abi::PollFd], timeout_ms: u64) -> Result<u64> {
+    let (ptr, len) = (fds.as_mut_ptr() as u64, fds.len() as u64);
+    check(unsafe { syscall3(sysnum::POLL, ptr, len, timeout_ms) })
 }

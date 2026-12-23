@@ -4,6 +4,7 @@
 
 mod file;
 mod pipe;
+pub mod poll;
 pub mod providers;
 mod server;
 
@@ -341,6 +342,17 @@ pub fn user_path(text: &str) -> Result<UserPath> {
         path,
         dir_only,
         dot,
+    })
+}
+
+/// Fails unless the file at `path` may be executed.
+pub fn check_executable(path: &Path) -> Result<()> {
+    with_ns(|vfs, ns, cred| {
+        let node = vfs.resolve_in(ns, cred, path)?;
+        if vfs.stat(node)?.is_dir() {
+            return Err(FileSystemError::PermissionDenied);
+        }
+        vfs.check(cred, node, Credentials::EXEC)
     })
 }
 

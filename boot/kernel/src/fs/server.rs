@@ -5,6 +5,7 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use abi::poll_events as events;
 use alloc::{
     collections::{BTreeMap, VecDeque},
     string::String,
@@ -13,11 +14,15 @@ use alloc::{
 };
 use fsp::{
     Attaching, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData, NodeId, Owner,
-    Permissions, ProviderType, Result, StatChanges,
+    POLL_IN, POLL_OUT, Permissions, ProviderType, Result, StatChanges,
 };
 use fsproto::{Answer, MAX_DATA, Op, Reply, Request};
+use x86_64::instructions::interrupts::without_interrupts;
 
-use crate::{fs, task::WaitQueue};
+use crate::{
+    fs::{self, poll},
+    task::WaitQueue,
+};
 
 struct Channel {
     state: spin::Mutex<State>,
@@ -38,15 +43,18 @@ impl Channel {
         let kind = op.kind();
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let msg = Request { id, instance, op }.encode();
-        {
+        // The lock is also taken with interrupts off, so never preempt its holder.
+        without_interrupts(|| {
             let mut state = self.state.lock();
             if state.closed {
                 return Err(FileSystemError::IoError);
             }
             state.queue.push_back(msg);
             state.waiting.insert(id, None);
-        }
+            Ok(())
+        })?;
         self.requests.wake_all();
+        poll::notify();
 
         let msg = self.replies.wait_until(|| {
             let mut state = self.state.lock();
@@ -60,7 +68,7 @@ impl Channel {
             }
         });
         let Ok(msg) = msg else {
-            self.state.lock().waiting.remove(&id);
+            without_interrupts(|| self.state.lock().waiting.remove(&id));
             return Err(FileSystemError::Interrupted);
         };
         let msg = msg?;
@@ -89,21 +97,24 @@ impl Channel {
     fn answer(&self, msg: &[u8]) -> Result<usize> {
         let id = fsproto::message_id(msg).ok_or(FileSystemError::InvalidArgument)?;
         let reply = msg.to_vec();
-        if let Some(slot @ None) = self.state.lock().waiting.get_mut(&id) {
-            *slot = Some(reply);
-        }
+        without_interrupts(|| {
+            if let Some(slot @ None) = self.state.lock().waiting.get_mut(&id) {
+                *slot = Some(reply);
+            }
+        });
         self.replies.wake_all();
         Ok(msg.len())
     }
 
     fn close(&self) {
-        {
+        without_interrupts(|| {
             let mut state = self.state.lock();
             state.closed = true;
             state.queue.clear();
-        }
+        });
         self.requests.wake_all();
         self.replies.wake_all();
+        poll::notify();
     }
 }
 
@@ -114,6 +125,12 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
+    /// Readable once a request waits; replies never block.
+    pub fn poll(&self) -> i16 {
+        let waiting = without_interrupts(|| !self.channel.state.lock().queue.is_empty());
+        events::OUT | if waiting { events::IN } else { 0 }
+    }
+
     pub fn read(&self, buf: &mut [u8]) -> Result<usize> {
         self.channel.receive(buf)
     }
@@ -296,6 +313,19 @@ impl FileSystemProvider for Instance {
             new_parent,
             new_name: String::from(new_name),
         })
+    }
+
+    /// A server that does not answer `Poll` is taken to be always ready.
+    fn poll(&self, node: NodeId) -> Result<u32> {
+        match self.call(Op::Poll { node }) {
+            Ok(Answer::Events(events)) => Ok(events),
+            Err(FileSystemError::Interrupted) => Err(FileSystemError::Interrupted),
+            _ => Ok(POLL_IN | POLL_OUT),
+        }
+    }
+
+    fn poll_period(&self) -> u64 {
+        10
     }
 
     fn detach(&self) -> Result<()> {

@@ -407,6 +407,9 @@ fn dup(pid: u64, args: &[&str]) -> Result<()> {
         return Ok(());
     }
     // Closing can block (e.g. a pipe end), so it happens after the lock.
+    if new >= abi::MAX_FDS {
+        return Err(FileSystemError::InvalidArgument);
+    }
     let replaced = fds.remove(new);
     fds.dup_to(old, new);
     drop(fds);

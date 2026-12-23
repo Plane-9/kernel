@@ -13,7 +13,7 @@ use alloc::{
     sync::Arc,
     vec::Vec,
 };
-use fsp::{AttachSpec, Attaching, NodeId, NodeKind, Owner};
+use fsp::{AttachSpec, Attaching, NodeId, NodeKind, Owner, POLL_IN, POLL_OUT};
 use vfs::Path;
 
 use self::node::DevNode;
@@ -41,6 +41,10 @@ pub trait Device: Send + Sync {
     }
     fn size(&self, _file: usize) -> Option<u64> {
         None
+    }
+    /// Which of `POLL_IN` and `POLL_OUT` would not block.
+    fn poll(&self, _file: usize) -> u32 {
+        POLL_IN | POLL_OUT
     }
     fn perms(&self, _file: usize) -> Permissions {
         Permissions::from_octal(0o666)
@@ -104,6 +108,17 @@ impl FileSystemProvider for DevProvider {
                 file(node)?;
                 Err(FileSystemError::NotADirectory)
             }
+        }
+    }
+
+    fn poll(&self, node: NodeId) -> Result<u32> {
+        match DevNode::decode(node) {
+            DevNode::Root => Ok(POLL_IN),
+            _ => match file(node) {
+                Ok((dev, index)) => Ok(dev.poll(index)),
+                Err(FileSystemError::IsADirectory) => Ok(POLL_IN),
+                Err(err) => Err(err),
+            },
         }
     }
 

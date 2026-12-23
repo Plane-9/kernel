@@ -14,9 +14,11 @@ use crate::{
 };
 use memory::space::{AddressSpace, MAP_BASE, USER_BASE, USER_END};
 
-pub const USER_STACK_PAGES: u64 = 16;
+pub const USER_STACK_PAGES: u64 = 256;
 pub const USER_STACK_TOP: u64 = USER_END; // exclusive, 16-byte aligned
 const GUARD: u64 = 16 * PAGE_SIZE;
+/// The most of the stack that arguments may take.
+const MAX_STACK_IMAGE: u64 = 8 * PAGE_SIZE;
 const STACK_BOTTOM: u64 = USER_STACK_TOP - USER_STACK_PAGES * PAGE_SIZE;
 
 #[derive(Debug)]
@@ -38,26 +40,32 @@ impl From<galadriel::ElfError> for ExecError {
     }
 }
 
-/// argc, the argv pointers and a null, an empty envp, then the `abi::aux` pairs.
+/// argc, the argv pointers and a null, the envp pointers and a null, then the `abi::aux`
+/// pairs.
 fn build_stack_image(
     args: &[u8],
+    env: &[u8],
     tls: Option<galadriel::Tls>,
 ) -> Result<(u64, Vec<u8>), ExecError> {
     use abi::aux;
 
-    if !args.is_empty() && args.last() != Some(&0) {
+    if [args, env]
+        .iter()
+        .any(|s| s.last().is_some_and(|&b| b != 0))
+    {
         return Err(ExecError::ArgsNotTerminated);
     }
 
+    let envc = env.iter().filter(|&&b| b == 0).count();
     let argc = args.iter().filter(|&&b| b == 0).count();
-    let args_len = u64::try_from(args.len()).map_err(|_| ExecError::ArgsTooBig)?;
+    let args_len = u64::try_from(args.len() + env.len()).map_err(|_| ExecError::ArgsTooBig)?;
     let strings_start = USER_STACK_TOP
         .checked_sub(args_len)
         .ok_or(ExecError::ArgsTooBig)?;
 
     let mut table = Vec::new();
     table
-        .try_reserve_exact(argc + 13)
+        .try_reserve_exact(argc + envc + 13)
         .map_err(|_| ExecError::NoMemory)?;
     table.push(argc as u64);
     let mut arg_address = strings_start;
@@ -65,7 +73,12 @@ fn build_stack_image(
         table.push(arg_address);
         arg_address += arg.len() as u64;
     }
-    table.extend([0, 0]);
+    table.push(0);
+    for var in env.split_inclusive(|&byte| byte == 0) {
+        table.push(arg_address);
+        arg_address += var.len() as u64;
+    }
+    table.push(0);
     if let Some(tls) = tls {
         table.extend([
             aux::TLS,
@@ -86,7 +99,7 @@ fn build_stack_image(
         .ok_or(ExecError::ArgsTooBig)?
         & !0xF;
     let stack_len = usize::try_from(USER_STACK_TOP - sp).map_err(|_| ExecError::ArgsTooBig)?;
-    if sp < STACK_BOTTOM || stack_len as u64 > USER_STACK_PAGES * PAGE_SIZE / 2 {
+    if sp < STACK_BOTTOM || stack_len as u64 > MAX_STACK_IMAGE {
         return Err(ExecError::ArgsTooBig);
     }
 
@@ -99,7 +112,9 @@ fn build_stack_image(
         slot.copy_from_slice(&word.to_le_bytes());
     }
     let strings_offset = (strings_start - sp) as usize;
-    stack[strings_offset..].copy_from_slice(args);
+    let (args_at, env_at) = stack[strings_offset..].split_at_mut(args.len());
+    args_at.copy_from_slice(args);
+    env_at.copy_from_slice(env);
 
     Ok((sp, stack))
 }
@@ -178,9 +193,13 @@ pub(crate) struct PreparedImage {
     pub stack_pointer: u64,
 }
 
-pub(crate) fn prepare_elf(image: &[u8], args: &[u8]) -> Result<PreparedImage, ExecError> {
+pub(crate) fn prepare_elf(
+    image: &[u8],
+    args: &[u8],
+    env: &[u8],
+) -> Result<PreparedImage, ExecError> {
     let elf = galadriel::process_elf(image)?;
-    let (stack_pointer, stack) = build_stack_image(args, elf.tls)?;
+    let (stack_pointer, stack) = build_stack_image(args, env, elf.tls)?;
     let space = load_elf_space(&elf)?;
     write_stack(&space, stack_pointer, &stack)?;
     Ok(PreparedImage {
@@ -189,6 +208,9 @@ pub(crate) fn prepare_elf(image: &[u8], args: &[u8]) -> Result<PreparedImage, Ex
         stack_pointer,
     })
 }
+
+/// The environment of the first process.
+const INIT_ENV: &[u8] = b"PATH=/bin\0";
 
 /// Used by the kernel to start the first process.
 pub fn spawn_elf(name: &str, image: Arc<[u8]>, args: Vec<u8>) -> Result<u64, ExecError> {
@@ -203,7 +225,7 @@ pub fn spawn_elf(name: &str, image: Arc<[u8]>, args: Vec<u8>) -> Result<u64, Exe
         fs::open(&cons, fs::OpenOptions::new().write(true)).unwrap(),
     );
     fds.dup_to(1, 2);
-    spawn_elf_with_fds(name, fds, image, args)
+    spawn_elf_with_fds(name, fds, image, args, INIT_ENV.to_vec())
 }
 
 pub fn spawn_elf_with_fds(
@@ -211,10 +233,12 @@ pub fn spawn_elf_with_fds(
     fds: FdTable,
     image: Arc<[u8]>,
     args: Vec<u8>,
+    env: Vec<u8>,
 ) -> Result<u64, ExecError> {
-    let prepared = prepare_elf(&image, &args)?;
+    let prepared = prepare_elf(&image, &args, &env)?;
     drop(image);
     drop(args);
+    drop(env);
     let PreparedImage {
         space,
         entry_point,
@@ -233,7 +257,7 @@ mod tests {
     #[test]
     fn stack_image_contains_terminated_argv_and_null_envp() {
         let args = b"program\0one\0";
-        let (sp, stack) = build_stack_image(args, None).unwrap();
+        let (sp, stack) = build_stack_image(args, b"", None).unwrap();
         let word =
             |index: usize| u64::from_le_bytes(stack[index * 8..index * 8 + 8].try_into().unwrap());
         let strings_start = USER_STACK_TOP - args.len() as u64;
@@ -251,11 +275,11 @@ mod tests {
     #[test]
     fn stack_image_rejects_unterminated_or_excessive_arguments() {
         assert!(matches!(
-            build_stack_image(b"missing nul", None),
+            build_stack_image(b"missing nul", b"", None),
             Err(ExecError::ArgsNotTerminated)
         ));
         assert!(matches!(
-            build_stack_image(&alloc::vec![0; 5000], None),
+            build_stack_image(&alloc::vec![0; 5000], b"", None),
             Err(ExecError::ArgsTooBig)
         ));
     }

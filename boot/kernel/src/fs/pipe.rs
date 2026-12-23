@@ -8,8 +8,10 @@ use core::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+use abi::poll_events as events;
+
 use crate::{
-    fs::{FileSystemError, Result},
+    fs::{FileSystemError, Result, poll},
     task::WaitQueue,
 };
 
@@ -41,6 +43,29 @@ pub fn pipe() -> (End, End) {
 }
 
 impl End {
+    pub fn poll(&self) -> i16 {
+        match self {
+            End::Read(pipe) => {
+                let data = if pipe.data.lock().is_empty() {
+                    0
+                } else {
+                    events::IN
+                };
+                let closed = pipe.write_closed.load(Ordering::Acquire);
+                data | if closed { events::HUP } else { 0 }
+            }
+            End::Write(pipe) => {
+                if pipe.read_closed.load(Ordering::Acquire) {
+                    events::ERR
+                } else if pipe.data.lock().len() < CAPACITY {
+                    events::OUT
+                } else {
+                    0
+                }
+            }
+        }
+    }
+
     /// Blocks until there is data; 0 once the write end is closed and the buffer is empty.
     pub fn read(&self, buf: &mut [u8]) -> Result<usize> {
         let End::Read(pipe) = self else {
@@ -61,6 +86,7 @@ impl End {
             Some(n)
         })?;
         pipe.writable.wake_all();
+        poll::notify();
         Ok(n)
     }
 
@@ -85,6 +111,7 @@ impl End {
             Some(Ok(n))
         })?;
         pipe.readable.wake_all();
+        poll::notify();
         written
     }
 }
@@ -101,6 +128,7 @@ impl Drop for End {
                 pipe.readable.wake_all();
             }
         }
+        poll::notify();
     }
 }
 

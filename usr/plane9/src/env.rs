@@ -44,6 +44,27 @@ pub fn args() -> Args {
     Args { sp, argc, i: 0 }
 }
 
+/// The environment this process was started with, as `NAME=value` strings.
+pub fn vars() -> Args {
+    let sp = STACK.load(Ordering::Relaxed);
+    if sp.is_null() {
+        return args();
+    }
+    unsafe {
+        let start = sp.add(1 + *sp as usize + 1);
+        let mut count = 0;
+        while *start.add(count) != 0 {
+            count += 1;
+        }
+        // `Args` skips the word before its first string.
+        Args {
+            sp: start.sub(1),
+            argc: count,
+            i: 0,
+        }
+    }
+}
+
 pub struct Args {
     sp: *const u64,
     argc: usize,

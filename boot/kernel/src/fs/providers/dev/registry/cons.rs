@@ -6,6 +6,7 @@ use alloc::{
 };
 use console::CursorShape;
 use core::sync::atomic::{AtomicBool, Ordering};
+use fsp::{POLL_IN, POLL_OUT};
 
 use crate::{
     fs::{
@@ -115,6 +116,12 @@ impl Cons {
 }
 
 impl Device for Cons {
+    /// Without raw mode, a read may still wait for the rest of the line.
+    fn poll(&self, _file: usize) -> u32 {
+        let typed = !self.pending.lock().is_empty() || Keyboard::has_key();
+        if typed { POLL_IN | POLL_OUT } else { POLL_OUT }
+    }
+
     fn read(&self, _file: usize, _offset: u64, buf: &mut [u8]) -> Result<usize> {
         // Never wait for keys while holding `pending`.
         if buf.is_empty() {

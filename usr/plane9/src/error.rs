@@ -7,6 +7,10 @@ impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self.0 {
             errno::EPERM => write!(f, "Operation not permitted")?,
+            errno::EACCES => write!(f, "Permission denied")?,
+            errno::ENOSPC => write!(f, "No space left on device")?,
+            errno::ELOOP => write!(f, "Too many levels of symbolic links")?,
+            errno::EOPNOTSUPP => write!(f, "Operation not supported")?,
             errno::ENOENT => write!(f, "No such file or directory")?,
             errno::EINTR => write!(f, "Interrupted system call")?,
             errno::EIO => write!(f, "I/O error")?,

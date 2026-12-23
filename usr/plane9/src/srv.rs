@@ -5,10 +5,11 @@
 use alloc::{vec, vec::Vec};
 
 pub use fsp::{
-    AttachSpec, DirEntry, FileSystemError, Metadata, NodeData, NodeId, NodeKind, Owner,
-    Permissions, PermissionsBits, StatChanges,
+    AttachSpec, DirEntry, FileSystemError, Metadata, NodeData, NodeId, NodeKind, Owner, POLL_IN,
+    POLL_OUT, Permissions, PermissionsBits, StatChanges,
 };
-use fsproto::{Answer, MAX_DATA, MAX_MESSAGE, Op, Reply, Request};
+pub use fsproto::MAX_MESSAGE;
+use fsproto::{Answer, MAX_DATA, Op, Reply, Request};
 
 use crate::fs::File;
 
@@ -67,23 +68,38 @@ pub trait Server {
     fn detach(&mut self, _instance: u64) -> Result<()> {
         Ok(())
     }
+    /// Which of `POLL_IN` and `POLL_OUT` would not block on `node`.
+    fn poll(&mut self, _instance: u64, _node: NodeId) -> Result<u32> {
+        Ok(POLL_IN | POLL_OUT)
+    }
 }
 
 /// Answers requests until the channel fails.
 pub fn serve<S: Server>(channel: &File, server: &mut S) -> crate::error::Result<()> {
     let mut buf = vec![0u8; MAX_MESSAGE];
     loop {
-        let n = channel.read(&mut buf)?;
-        let Ok(request) = Request::decode(&buf[..n]) else {
-            continue;
-        };
-        let reply = Reply {
-            id: request.id,
-            kind: request.op.kind(),
-            result: handle(server, request.instance, request.op),
-        };
-        channel.write(&reply.encode())?;
+        serve_one(channel, server, &mut buf)?;
     }
+}
+
+/// Answers the next request, waiting for it; `sys::poll` on the channel says when there is
+/// one. `buf` must hold `MAX_MESSAGE` bytes.
+pub fn serve_one<S: Server>(
+    channel: &File,
+    server: &mut S,
+    buf: &mut [u8],
+) -> crate::error::Result<()> {
+    let n = channel.read(buf)?;
+    let Ok(request) = Request::decode(&buf[..n]) else {
+        return Ok(());
+    };
+    let reply = Reply {
+        id: request.id,
+        kind: request.op.kind(),
+        result: handle(server, request.instance, request.op),
+    };
+    channel.write(&reply.encode())?;
+    Ok(())
 }
 
 fn handle<S: Server>(server: &mut S, instance: u64, op: Op) -> Result<Answer> {
@@ -138,5 +154,6 @@ fn handle<S: Server>(server: &mut S, instance: u64, op: Op) -> Result<Answer> {
             server.detach(instance)?;
             Answer::Done
         }
+        Op::Poll { node } => Answer::Events(server.poll(instance, node)?),
     })
 }

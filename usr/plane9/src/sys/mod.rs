@@ -13,6 +13,12 @@ pub fn exit(code: i32) -> ! {
 }
 
 pub use abi::mmap_prot;
+pub use abi::{PollFd, poll_events};
+
+/// Blocks until one of `fds` is ready, or for `timeout_ms`, and returns how many are.
+pub fn poll(fds: &mut [PollFd], timeout_ms: Option<u64>) -> Result<usize> {
+    raw::poll(fds, timeout_ms.unwrap_or(u64::MAX)).map(|ready| ready as usize)
+}
 
 /// Maps `len` bytes of zeroed memory, rounded up to pages, with `mmap_prot` permissions.
 pub fn mmap(len: usize, prot: u64) -> Result<*mut u8> {
@@ -41,7 +47,14 @@ pub fn spawn(path: &str, args: &[&str], fds: &[(u64, u64)]) -> Result<u64> {
 
 #[cfg(feature = "spawn")]
 pub fn exec(path: &str, args: &[&str]) -> Result<()> {
-    raw::exec(path, args)
+    raw::exec(path, args, &raw::current_env())
+}
+
+#[cfg(feature = "spawn")]
+/// Like `exec`, with `env`'s `NAME=value` strings as the new environment.
+pub fn exec_with_env(path: &str, args: &[&str], env: &[&str]) -> Result<()> {
+    let env: alloc::string::String = env.iter().flat_map(|var| [var, "\0"]).collect();
+    raw::exec(path, args, &env)
 }
 
 /// Blocks until the child `pid` exits and returns its exit code.

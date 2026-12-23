@@ -258,6 +258,10 @@ impl Keyboard {
         KEYS_WAIT.wait_until(|| KEYS.lock().pop_front())
     }
 
+    pub fn has_key() -> bool {
+        without_interrupts(|| !KEYS.lock().is_empty())
+    }
+
     /// The next queued key, if one is already there.
     pub fn try_key() -> Option<Key> {
         without_interrupts(|| KEYS.lock().pop_front())

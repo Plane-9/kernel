@@ -1,10 +1,11 @@
 use core::time::Duration;
 
 use abi::{
-    CURRENT_OFFSET, DirEntry, NAME_MAX, Stat, StatChanges as RawChanges,
+    CURRENT_OFFSET, DirEntry, MAX_FDS, NAME_MAX, PollFd, SpawnArgs, Stat,
+    StatChanges as RawChanges, clock_id,
     errno::*,
-    exit_flags, futex_ops, kind, mmap_prot, open_flags as of,
-    rfork_flags::{RFFD, RFMEM, RFNOTEG, RFNS, RFPROC},
+    exit_flags, fd_flags, futex_ops, kind, mmap_prot, open_flags as of, poll_events,
+    rfork_flags::{RFFD, RFMEM, RFNOTEG, RFNOWAIT, RFNS, RFPROC, RFTLS},
     seek_whence, setstat, sysnum,
 };
 use alloc::{string::ToString, sync::Arc, vec::Vec};
@@ -32,26 +33,29 @@ pub extern "C" fn dispatch(regs: &mut TrapFrame) {
         return;
     }
     let res: SysResult = match regs.rax {
-        sysnum::EXIT => sys_exit(regs[0], regs[1]),
+        sysnum::EXIT => sys_exit(regs[0], regs[1], regs[2], regs[3], regs[4]),
         sysnum::WRITE => sys_write(regs[0], regs[1], regs[2], regs[3]),
         sysnum::READ => sys_read(regs[0], regs[1], regs[2], regs[3]),
         sysnum::OPEN => sys_open(regs[0], regs[1], regs[2]),
         sysnum::CLOSE => sys_close(regs[0]),
         sysnum::SEEK => sys_seek(regs[0], regs[1], regs[2]),
         sysnum::BRK => sys_brk(regs[0]),
-        sysnum::SPAWN => sys_spawn(regs[0], regs[1], regs[2], regs[3], regs[4], regs[5]),
+        sysnum::SPAWN => sys_spawn(regs[0]),
         sysnum::EXEC => {
             let path_ptr = regs.rdi;
             let path_len = regs.rsi;
             let args_ptr = regs.rdx;
             let args_len = regs.r10;
-            sys_exec(path_ptr, path_len, args_ptr, args_len, regs)
+            let (env_ptr, env_len) = (regs.r8, regs.r9);
+            sys_exec(
+                path_ptr, path_len, args_ptr, args_len, env_ptr, env_len, regs,
+            )
         }
-        sysnum::RFORK => sys_rfork(regs.rdi, regs.rsi, regs),
+        sysnum::RFORK => sys_rfork(regs.rdi, regs.rsi, regs.rdx, regs),
         sysnum::CREATE => sys_create(regs[0], regs[1], regs[2], regs[3]),
         sysnum::REMOVE => sys_remove(regs[0], regs[1]),
         sysnum::READSYM => sys_readsym(regs[0], regs[1], regs[2]),
-        sysnum::PIPE => sys_pipe(regs[0]),
+        sysnum::PIPE => sys_pipe(regs[0], regs[1]),
         sysnum::STAT => sys_stat(regs[0], regs[1], regs[2]),
         sysnum::FSTAT => sys_fstat(regs[0], regs[1]),
         sysnum::RENAME => sys_rename(regs[0], regs[1], regs[2], regs[3]),
@@ -65,6 +69,9 @@ pub extern "C" fn dispatch(regs: &mut TrapFrame) {
         sysnum::MMAP => sys_mmap(regs[0], regs[1]),
         sysnum::MUNMAP => sys_munmap(regs[0], regs[1]),
         sysnum::TLS => sys_tls(regs[0]),
+        sysnum::CLOCK => sys_clock(regs[0]),
+        sysnum::POLL => sys_poll(regs[0], regs[1], regs[2]),
+        sysnum::FDFLAGS => sys_fdflags(regs[0], regs[1]),
         _ => Err(ENOSYS),
     };
     regs.rax = match res {
@@ -74,29 +81,130 @@ pub extern "C" fn dispatch(regs: &mut TrapFrame) {
     task::note::return_to_user(regs);
 }
 
-fn sys_exit(code: u64, flags: u64) -> SysResult {
-    if flags & exit_flags::THREAD != 0 {
-        task::exit_with(code as i32);
+fn sys_exit(code: u64, flags: u64, word: u64, addr: u64, len: u64) -> SysResult {
+    if flags & exit_flags::THREAD == 0 {
+        task::exit_process(code as i32);
     }
-    task::exit_process(code as i32);
+    // The thread no longer runs user code, so its stack can go.
+    if flags & exit_flags::UNMAP != 0 {
+        sys_munmap(addr, len)?;
+    }
+    if flags & exit_flags::CLEAR != 0 {
+        clear_and_wake(word)?;
+    }
+    task::exit_with(code as i32);
+}
+
+fn clear_and_wake(word: u64) -> Result<(), i64> {
+    if word % 4 != 0 {
+        return Err(EINVAL);
+    }
+    check(word, 4, true)?;
+    write_user_bytes(word, &0u32.to_le_bytes())?;
+    let space = task::space().ok_or(EINVAL)?;
+    let key = (space.pml4().start_address().as_u64(), word);
+    task::futex::wake(key, usize::MAX);
+    Ok(())
+}
+
+const MAX_POLL_FDS: u64 = 1024;
+
+fn sys_poll(ptr: u64, count: u64, timeout_ms: u64) -> SysResult {
+    const SIZE: usize = size_of::<PollFd>();
+    if count > MAX_POLL_FDS {
+        return Err(EINVAL);
+    }
+    let len = count * SIZE as u64;
+    check(ptr, len, true)?;
+    let mut fds = copy_user_bytes(ptr, len)?;
+
+    let deadline = (timeout_ms != u64::MAX).then(|| {
+        let ticks = time::duration_to_ticks(Duration::from_millis(timeout_ms));
+        // One extra tick, because the current one is already partly over.
+        let ticks = ticks.saturating_add((timeout_ms != 0) as u64);
+        time::ticks().saturating_add(ticks)
+    });
+
+    loop {
+        let seen = fs::poll::changes();
+        let mut ready = 0;
+        let mut period: Option<u64> = None;
+        for entry in fds.chunks_exact_mut(SIZE) {
+            let fd = i32::from_le_bytes(entry[0..4].try_into().unwrap());
+            let wanted = i16::from_le_bytes(entry[4..6].try_into().unwrap());
+            let found = match fd {
+                ..0 => 0,
+                // Looked up each time: holding the file would keep a closed pipe open.
+                _ => match task::fds().lock().get(fd as Fd) {
+                    None => poll_events::NVAL,
+                    Some(file) => match file.poll() {
+                        Ok((events, every)) => {
+                            period = [period, every].into_iter().flatten().min();
+                            events
+                        }
+                        Err(FileSystemError::Interrupted) => return Err(EINTR),
+                        Err(_) => poll_events::ERR,
+                    },
+                },
+            };
+            let always = poll_events::ERR | poll_events::HUP | poll_events::NVAL;
+            let revents = found & (wanted | always);
+            entry[6..8].copy_from_slice(&revents.to_le_bytes());
+            ready += (revents != 0) as u64;
+        }
+
+        let now = time::ticks();
+        if ready > 0 || deadline.is_some_and(|deadline| now >= deadline) {
+            write_user_bytes(ptr, &fds)?;
+            return Ok(ready);
+        }
+        let again = period.map(|ms| {
+            now.saturating_add(time::duration_to_ticks(Duration::from_millis(ms)).max(1))
+        });
+        let until = [deadline, again].into_iter().flatten().min();
+        fs::poll::wait(seen, until).map_err(|_| EINTR)?;
+    }
+}
+
+fn sys_clock(id: u64) -> SysResult {
+    let nanos = match id {
+        clock_id::REALTIME => time::stamp().unix_nanos(),
+        clock_id::MONOTONIC => time::uptime().as_nanos(),
+        _ => return Err(EINVAL),
+    };
+    u64::try_from(nanos).map_err(|_| EINVAL)
 }
 
 fn sys_write(fd: u64, ptr: u64, len: u64, offset: u64) -> SysResult {
     // A copy: another thread may unmap the buffer while the write blocks.
     let buf = copy_user_bytes(ptr, len)?;
     let file = task::fds().lock().get(fd as _).ok_or(EBADF)?; // guard dropped here
-    move_to(&file, offset)?;
-    file.write(&buf).map(|n| n as u64).map_err(errno)
+    if !file.mode().is_write() {
+        return Err(EBADF);
+    }
+    let written = match offset {
+        CURRENT_OFFSET => file.write(&buf),
+        _ => {
+            file.node().ok_or(ESPIPE)?;
+            file.write_at(offset, &buf)
+        }
+    };
+    written.map(|n| n as u64).map_err(errno)
 }
 
 fn sys_read(fd: u64, ptr: u64, len: u64, offset: u64) -> SysResult {
     check(ptr, len, true)?;
     let file = task::fds().lock().get(fd as _).ok_or(EBADF)?;
-    move_to(&file, offset)?;
+    if !file.mode().is_read() {
+        return Err(EBADF);
+    }
 
     if let Some(node) = file.node()
         && matches!(fs::stat_for(node).map(|m| m.kind), Ok(NodeData::Directory))
     {
+        if offset != CURRENT_OFFSET {
+            file.seek(fs::SeekFrom::Start(offset)).map_err(errno)?;
+        }
         let path = file.path().ok_or(EIO)?;
         return read_directory(&file, &path, ptr, len);
     }
@@ -105,19 +213,16 @@ fn sys_read(fd: u64, ptr: u64, len: u64, offset: u64) -> SysResult {
     let mut buf = Vec::new();
     buf.try_reserve_exact(len).map_err(|_| ENOMEM)?;
     buf.resize(len, 0);
-    let n = file.read(&mut buf).map_err(errno)?;
+    let n = match offset {
+        CURRENT_OFFSET => file.read(&mut buf),
+        _ => {
+            file.node().ok_or(ESPIPE)?;
+            file.read_at(offset, &mut buf)
+        }
+    }
+    .map_err(errno)?;
     write_user_bytes(ptr, &buf[..n])?;
     Ok(n as u64)
-}
-
-/// An explicit `offset` moves the file position there before the transfer.
-fn move_to(file: &File, offset: u64) -> Result<(), i64> {
-    if offset == CURRENT_OFFSET {
-        return Ok(());
-    }
-    file.node().ok_or(ESPIPE)?;
-    file.seek(fs::SeekFrom::Start(offset)).map_err(errno)?;
-    Ok(())
 }
 
 fn errno(err: FileSystemError) -> i64 {
@@ -125,7 +230,10 @@ fn errno(err: FileSystemError) -> i64 {
     match err {
         NotFound | Stale => ENOENT,
         AlreadyExists => EEXIST,
-        PermissionDenied | Unsupported => EPERM,
+        PermissionDenied => EACCES,
+        Unsupported => EOPNOTSUPP,
+        NoSpace => ENOSPC,
+        TooManyRedirects => ELOOP,
         NotADirectory => ENOTDIR,
         IsADirectory => EISDIR,
         NotEmpty => ENOTEMPTY,
@@ -206,10 +314,16 @@ fn sys_open(path_ptr: u64, path_len: u64, flags: u64) -> SysResult {
         .write(flags & of::WRITE != 0)
         .append(flags & of::APPEND != 0)
         .create(flags & of::CREATE != 0)
-        .truncate(flags & of::TRUNC != 0);
+        .truncate(flags & of::TRUNC != 0)
+        .create_new(flags & of::CREATE != 0 && flags & of::EXCL != 0);
 
     let file = fs::open(&user.path, opts).map_err(errno)?;
-    let fd = task::fds().lock().insert(file);
+    let fds = task::fds();
+    let mut fds = fds.lock();
+    let fd = fds.insert(file).ok_or(EMFILE)?;
+    if flags & of::CLOEXEC != 0 {
+        fds.set_cloexec(fd, true);
+    }
     Ok(fd as u64)
 }
 
@@ -241,28 +355,48 @@ const MAX_PATH: u64 = 4096;
 const MAX_ARGS: u64 = 64 * 1024;
 const MAX_ELF: usize = 16 * 1024 * 1024;
 
-fn sys_spawn(
-    path_ptr: u64,
-    path_len: u64,
-    args_ptr: u64,
-    args_len: u64,
-    fdmap_ptr: u64,
-    fdmap_len: u64,
-) -> SysResult {
-    if path_len > MAX_PATH || args_len > MAX_ARGS {
+/// The NUL-terminated strings of an argument or environment block.
+fn copy_strings(ptr: u64, len: u64) -> Result<Vec<u8>, i64> {
+    if len > MAX_ARGS {
         return Err(E2BIG);
     }
-    let user = user_path(path_ptr, path_len)?;
-    let args = copy_user_bytes(args_ptr, args_len)?;
-    if !args.is_empty() && args.last() != Some(&0) {
-        return Err(EINVAL); // every argument must be NUL-terminated
-    }
-
-    // Read the fdmap (an array of u64 pairs) into kernel memory
-    if fdmap_len % 16 != 0 {
+    let strings = copy_user_bytes(ptr, len)?;
+    if strings.last().is_some_and(|&b| b != 0) {
         return Err(EINVAL);
     }
-    let fdmap_bytes = copy_user_bytes(fdmap_ptr, fdmap_len)?;
+    Ok(strings)
+}
+
+fn sys_spawn(args_ptr: u64) -> SysResult {
+    const SIZE: u64 = size_of::<SpawnArgs>() as u64;
+    let raw = copy_user_bytes(args_ptr, SIZE)?;
+    let mut words = raw
+        .chunks_exact(8)
+        .map(|w| u64::from_le_bytes(w.try_into().unwrap()));
+    let mut next = || words.next().unwrap();
+    let request = SpawnArgs {
+        size: next(),
+        path: next(),
+        path_len: next(),
+        args: next(),
+        args_len: next(),
+        env: next(),
+        env_len: next(),
+        fdmap: next(),
+        fdmap_len: next(),
+    };
+    if request.size != SIZE || request.fdmap_len % 16 != 0 {
+        return Err(EINVAL);
+    }
+
+    let user = user_path(request.path, request.path_len)?;
+    let args = copy_strings(request.args, request.args_len)?;
+    let env = copy_strings(request.env, request.env_len)?;
+
+    if request.fdmap_len > 16 * MAX_FDS as u64 {
+        return Err(EINVAL);
+    }
+    let fdmap_bytes = copy_user_bytes(request.fdmap, request.fdmap_len)?;
     let mut fdmap = Vec::new();
     fdmap
         .try_reserve_exact(fdmap_bytes.len() / 16)
@@ -270,22 +404,29 @@ fn sys_spawn(
     for chunk in fdmap_bytes.chunks_exact(16) {
         let from = u64::from_le_bytes(chunk[0..8].try_into().unwrap());
         let to = u64::from_le_bytes(chunk[8..16].try_into().unwrap());
+        if to >= MAX_FDS as u64 {
+            return Err(EBADF);
+        }
         fdmap.push((from, to));
     }
 
+    let mut closed = Vec::new();
     let fds = {
         let table = task::fds();
         let table = table.lock();
         if fdmap.is_empty() {
-            table.clone()
+            let mut child = table.clone();
+            closed = child.close_on_exec();
+            child
         } else {
             table.clone_with_fdmap(&fdmap)
         }
     };
+    drop(closed);
 
     let buf = read_executable(&user)?;
 
-    crate::exec::spawn_elf_with_fds(user.path.as_str(), fds, Arc::from(buf), args)
+    crate::exec::spawn_elf_with_fds(user.path.as_str(), fds, Arc::from(buf), args, env)
         .map(|id| id as u64)
         .map_err(exec_errno)
 }
@@ -295,25 +436,23 @@ fn sys_exec(
     path_len: u64,
     args_ptr: u64,
     args_len: u64,
+    env_ptr: u64,
+    env_len: u64,
     frame: &mut TrapFrame,
 ) -> SysResult {
     if path_len > MAX_PATH {
         return Err(ENAMETOOLONG);
     }
-    if args_len > MAX_ARGS {
-        return Err(E2BIG);
-    }
 
     let user = user_path(path_ptr, path_len)?;
-    let args = copy_user_bytes(args_ptr, args_len)?;
-    if !args.is_empty() && args.last() != Some(&0) {
-        return Err(EINVAL);
-    }
+    let args = copy_strings(args_ptr, args_len)?;
+    let env = copy_strings(env_ptr, env_len)?;
 
     let image = read_executable(&user)?;
-    let prepared = crate::exec::prepare_elf(&image, &args).map_err(exec_errno)?;
+    let prepared = crate::exec::prepare_elf(&image, &args, &env).map_err(exec_errno)?;
     drop(image);
     drop(args);
+    drop(env);
 
     let crate::exec::PreparedImage {
         space,
@@ -329,6 +468,10 @@ fn sys_exec(
     })?;
     drop(old_space);
 
+    task::unshare_fds();
+    let closed = task::fds().lock().close_on_exec();
+    drop(closed);
+
     frame.replace_user_context(entry_point, stack_pointer);
     // The old program's handler is gone with its memory.
     task::note::set_handler(0);
@@ -338,7 +481,8 @@ fn sys_exec(
 fn read_executable(user: &UserPath) -> Result<Vec<u8>, i64> {
     check_dir_only(user)?;
     let path = fs::canonicalize(&user.path).map_err(errno)?;
-    let file = fs::open(&path, fs::OpenOptions::new().read(true)).map_err(|_| ENOENT)?;
+    fs::check_executable(&path).map_err(errno)?;
+    let file = fs::open(&path, fs::OpenOptions::new().read(true)).map_err(errno)?;
     let mut image = Vec::new();
     let mut chunk = [0; 512];
 
@@ -474,11 +618,25 @@ fn sys_setstat(path_ptr: u64, path_len: u64, changes_ptr: u64) -> SysResult {
         modified: field(setstat::MTIME).then(|| u64_at(24)),
         name: None,
     };
-    fs::set_stat(&user.path, &changes).map_err(errno)?;
+    fs::set_stat(&user.path, &changes).map_err(|e| match e {
+        // As on Linux, changing what is not yours is EPERM.
+        FileSystemError::PermissionDenied => EPERM,
+        e => errno(e),
+    })?;
     Ok(0)
 }
 
-fn sys_pipe(fds_ptr: u64) -> SysResult {
+fn sys_fdflags(fd: u64, flags: u64) -> SysResult {
+    let fds = task::fds();
+    let mut fds = fds.lock();
+    let old = fds.cloexec(fd as _).ok_or(EBADF)?;
+    if flags != u64::MAX {
+        fds.set_cloexec(fd as _, flags & fd_flags::CLOEXEC != 0);
+    }
+    Ok(if old { fd_flags::CLOEXEC } else { 0 })
+}
+
+fn sys_pipe(fds_ptr: u64, flags: u64) -> SysResult {
     check(fds_ptr, 8, true)?;
 
     let (read, write) = File::pipe();
@@ -487,8 +645,15 @@ fn sys_pipe(fds_ptr: u64) -> SysResult {
         let fds = task::fds();
         let mut fds = fds.lock();
 
-        let r = fds.insert(read);
-        let w = fds.insert(write);
+        let r = fds.insert(read).ok_or(EMFILE)?;
+        let Some(w) = fds.insert(write) else {
+            fds.remove(r);
+            return Err(EMFILE);
+        };
+        if flags & of::CLOEXEC != 0 {
+            fds.set_cloexec(r, true);
+            fds.set_cloexec(w, true);
+        }
         (r, w)
     };
 
@@ -634,7 +799,8 @@ fn sys_deffsp(name_ptr: u64, name_len: u64) -> SysResult {
     let bytes = copy_user_bytes(name_ptr, name_len)?;
     let name = core::str::from_utf8(&bytes).map_err(|_| EINVAL)?;
     let file = File::serve(name).map_err(errno)?;
-    Ok(task::fds().lock().insert(file) as u64)
+    let fd = task::fds().lock().insert(file).ok_or(EMFILE)?;
+    Ok(fd as u64)
 }
 
 fn sys_mmap(len: u64, prot: u64) -> SysResult {
@@ -703,10 +869,16 @@ fn sys_fsync(_fd: u64) -> SysResult {
     Ok(0) // TODO: implement fsync when we have a filesystem that supports it
 }
 
-fn sys_rfork(flags: u64, stack: u64, frame: &TrapFrame) -> SysResult {
-    if flags & RFPROC == 0 || flags & !(RFPROC | RFFD | RFNS | RFMEM | RFNOTEG) != 0 {
+fn sys_rfork(flags: u64, stack: u64, tls: u64, frame: &TrapFrame) -> SysResult {
+    const ALL: u64 = RFPROC | RFFD | RFNS | RFNOWAIT | RFMEM | RFNOTEG | RFTLS;
+    if flags & RFPROC == 0 || flags & !ALL != 0 || (flags & RFTLS != 0 && flags & RFMEM == 0) {
         return Err(EINVAL);
     }
+    let waitable = if flags & RFNOWAIT != 0 {
+        task::Waitable::No
+    } else {
+        task::Waitable::Yes
+    };
     let space = task::space().ok_or(EINVAL)?;
     let mut child = *frame;
     child.rax = 0;
@@ -720,7 +892,12 @@ fn sys_rfork(flags: u64, stack: u64, frame: &TrapFrame) -> SysResult {
             return Err(EINVAL);
         }
         child.rsp = stack;
-        return task::spawn_thread(&child).ok_or(ENOMEM);
+        let tls = if flags & RFTLS != 0 { tls } else { 0 };
+        // As in `sys_tls`: a non-canonical address would fault in the kernel.
+        if tls > USER_END {
+            return Err(EINVAL);
+        }
+        return task::spawn_thread(tls, waitable, &child).ok_or(ENOMEM);
     }
     let child_space = Arc::try_new(space.try_clone().ok_or(ENOMEM)?).map_err(|_| ENOMEM)?;
     let share = task::Share {
@@ -728,7 +905,8 @@ fn sys_rfork(flags: u64, stack: u64, frame: &TrapFrame) -> SysResult {
         ns: flags & RFNS == 0,
         cwd: false,
     };
-    task::fork_current(child_space, share, flags & RFNOTEG != 0, &child).ok_or(ENOMEM)
+    let new_group = flags & RFNOTEG != 0;
+    task::fork_current(child_space, share, new_group, waitable, &child).ok_or(ENOMEM)
 }
 
 fn check(ptr: u64, len: u64, write: bool) -> Result<(), i64> {

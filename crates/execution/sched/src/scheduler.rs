@@ -31,6 +31,7 @@ pub enum KillError {
 /// A process is its tasks: they share one id, the id of the task that started it.
 pub struct Task<D> {
     pub state: State,
+    /// The process that can wait for this task.
     pub parent: Option<Id>,
     process: Option<Id>,
     group: Option<Id>,
@@ -72,6 +73,7 @@ impl<D> Task<D> {
 
 /// What a process's tasks have in common besides their resources.
 struct Process {
+    parent: Option<Id>,
     /// Notes posted to a group reach every process in it.
     group: Id,
     notes: VecDeque<String>,
@@ -82,8 +84,9 @@ struct Process {
 }
 
 impl Process {
-    fn new(group: Id) -> Self {
+    fn new(parent: Option<Id>, group: Id) -> Self {
         Self {
+            parent,
             group,
             notes: VecDeque::new(),
             handler: 0,
@@ -97,6 +100,7 @@ pub struct TaskInfo {
     pub id: Id,
     pub process: Id,
     pub group: Id,
+    /// The parent of the task's process.
     pub parent: Option<Id>,
     pub name: String,
     pub state: State,
@@ -127,7 +131,7 @@ impl<D> Scheduler<D> {
         let mut tasks = BTreeMap::new();
         tasks.insert(IDLE, Box::new(task));
         let mut processes = BTreeMap::new();
-        processes.insert(IDLE, Process::new(IDLE));
+        processes.insert(IDLE, Process::new(None, IDLE));
         Self {
             tasks,
             processes,
@@ -168,7 +172,7 @@ impl<D> Scheduler<D> {
                 .processes
                 .get(&t.process())
                 .map_or(t.process(), |p| p.group),
-            parent: t.parent,
+            parent: self.processes.get(&t.process()).and_then(|p| p.parent),
             name: t.name.clone(),
             state: t.state,
         })
@@ -178,8 +182,8 @@ impl<D> Scheduler<D> {
         let id = self.next_id;
         self.next_id += 1;
         if *task.process.get_or_insert(id) == id {
-            self.processes
-                .insert(id, Process::new(task.group.unwrap_or(id)));
+            let process = Process::new(task.parent, task.group.unwrap_or(id));
+            self.processes.insert(id, process);
         }
         self.tasks.insert(id, task);
         self.ready.push_back(id);
@@ -374,13 +378,26 @@ impl<D> Scheduler<D> {
                 .is_some_and(|p| p.handler != 0 && !p.noting && !p.notes.is_empty())
     }
 
+    /// The process of task `id`, which its children belong to.
+    fn process_of(&self, id: Id) -> Id {
+        self.tasks.get(&id).map_or(id, |t| t.process())
+    }
+
+    fn has_live_task(&self, process: Id, except: Id) -> bool {
+        self.tasks
+            .iter()
+            .any(|(&id, t)| id != except && t.process() == process && t.state != State::Dead)
+    }
+
     pub fn record_exit(&mut self, id: Id, code: i32) {
-        self.exits.retain(|_, exit| exit.parent != id);
+        let process = self.process_of(id);
+        if !self.has_live_task(process, id) {
+            self.exits.retain(|_, exit| exit.parent != process);
+        }
         // A dead parent can never wait, so a record for it would stay forever.
         if let Some(parent) = self.tasks[&id].parent
-            && self.get(parent).is_some_and(|p| p.state != State::Dead)
+            && self.has_live_task(parent, id)
         {
-            let process = self.tasks[&id].process();
             let exit = Exit {
                 parent,
                 code,
@@ -391,8 +408,10 @@ impl<D> Scheduler<D> {
         }
     }
 
-    /// Children of `parent` it can still wait for: running, or exited and not yet waited for.
+    /// Children the process of `parent` can still wait for: running, or exited and not yet
+    /// waited for.
     pub fn children(&self, parent: Id) -> Vec<Id> {
+        let parent = self.process_of(parent);
         let running = self
             .tasks
             .iter()
@@ -410,6 +429,7 @@ impl<D> Scheduler<D> {
     }
 
     pub fn poll_wait(&mut self, me: Id, id: Id) -> Option<Option<i32>> {
+        let me = self.process_of(me);
         if self.exits.get(&id).is_some_and(|exit| exit.parent == me) {
             return Some(self.exits.remove(&id).map(|exit| exit.code));
         }
@@ -422,6 +442,7 @@ impl<D> Scheduler<D> {
     /// Collects one exited child of `me` that `select` matches. Threads are only
     /// matched by their id, so waiting for any child does not take a join away.
     pub fn poll_children(&mut self, me: Id, select: Select) -> Children {
+        let me = self.process_of(me);
         let exited = self.exits.iter().find(|&(&id, exit)| {
             exit.parent == me
                 && match select {
@@ -621,6 +642,36 @@ mod tests {
         s.reap();
         s.record_exit(child, 0);
         assert!(!s.exits.contains_key(&child));
+    }
+
+    #[test]
+    fn children_belong_to_the_process() {
+        let mut s = new_scheduler();
+        let a = spawn(&mut s, "a");
+        let thread = s.insert(Box::new(Task::new("t", None, ()).joining(a)));
+        let child = s.insert(Box::new(Task::new("c", Some(a), ())));
+        assert_eq!(s.info(thread).unwrap().parent, Some(IDLE));
+        assert_eq!(s.children(thread), [child]);
+        assert_eq!(s.poll_children(thread, Select::Any), Children::Running);
+
+        // The child outlives the thread that started the process.
+        s.record_exit(a, 0);
+        s.get_mut(a).unwrap().state = State::Dead;
+        s.record_exit(child, 5);
+        s.get_mut(child).unwrap().state = State::Dead;
+        assert_eq!(
+            s.poll_children(thread, Select::Any),
+            Children::Exited(child, 5)
+        );
+    }
+
+    #[test]
+    fn unwaitable_tasks_leave_no_record() {
+        let mut s = new_scheduler();
+        let a = spawn(&mut s, "a");
+        let thread = s.insert(Box::new(Task::new("t", None, ()).joining(a)));
+        s.record_exit(thread, 0);
+        assert!(s.exits.is_empty());
     }
 
     #[test]

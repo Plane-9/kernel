@@ -5,6 +5,7 @@ edition = "2024"
 license.workspace = true
 
 [dependencies]
+abi = { path = "../../abi" }
 fsp = { path = "../../fs/fsp" }
 vfs = { path = "../../fs/vfs" }
 time = { path = "../../execution/time" }

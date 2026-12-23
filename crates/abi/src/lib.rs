@@ -1,7 +1,8 @@
 #![no_std]
 
 pub mod sysnum {
-    /// EXIT(code, flags): ends the process, or with `exit_flags::THREAD` only the caller
+    /// EXIT(code, flags, word, addr, len): ends the process, or with `exit_flags::THREAD` only
+    /// the caller. `word` and `addr`, `len` are read only with `CLEAR` and `UNMAP`
     pub const EXIT: u64 = 0;
     /// WRITE(fd, buf, buf_len, offset)
     pub const WRITE: u64 = 1;
@@ -13,8 +14,7 @@ pub mod sysnum {
     pub const CLOSE: u64 = 4;
     /// BRK(addr)
     pub const BRK: u64 = 5;
-    /// SPAWN(path_ptr, path_len, args_ptr, args_len, fdmap_ptr, fdmap_len) -> pid
-    /// fdmap is an array of (child_fd, parent_fd) pairs. fdmap_len = 0 inherits all fds.
+    /// SPAWN(spawn_args_ptr) -> pid; see `SpawnArgs`
     pub const SPAWN: u64 = 6;
     /// SEEK(fd, offset, whence) -> new position: moves the file position to `offset`
     /// (an i64) counted from `whence`, one of `seek_whence`
@@ -25,7 +25,7 @@ pub mod sysnum {
     pub const REMOVE: u64 = 9;
     /// READSYM(path_ptr, path_len, buf_ptr) -> (-ENOENT | sym_len)
     pub const READSYM: u64 = 10;
-    /// PIPE(fds_ptr)
+    /// PIPE(fds_ptr, flags); the only flag is `open_flags::CLOEXEC`
     pub const PIPE: u64 = 13;
     /// STAT(path_ptr, path_len, stat_ptr)
     pub const STAT: u64 = 15;
@@ -46,9 +46,10 @@ pub mod sysnum {
     pub const MMAP: u64 = 24;
     /// MUNMAP(addr, len): unmaps the pages of [addr, addr+len) that MMAP mapped
     pub const MUNMAP: u64 = 25;
-    /// RFORK(flags, stack) -> pid; `stack` is where an RFMEM child starts
+    /// RFORK(flags, stack, tls) -> pid; `stack` is where an RFMEM child starts, and `tls` its
+    /// thread pointer with `RFTLS`
     pub const RFORK: u64 = 26;
-    /// EXEC(path_ptr, path_len, args_ptr, args_len) -> (-ENOEXEC | noreturn)
+    /// EXEC(path_ptr, path_len, args_ptr, args_len, env_ptr, env_len) -> (-ENOEXEC | noreturn)
     pub const EXEC: u64 = 27;
     /// SETSTAT(path_ptr, path_len, changes_ptr): applies a `StatChanges`
     pub const SETSTAT: u64 = 28;
@@ -64,6 +65,13 @@ pub mod sysnum {
     pub const NOTED: u64 = 31;
     /// TLS(addr): makes `addr` the caller's thread pointer, the FS base
     pub const TLS: u64 = 32;
+    /// CLOCK(id) -> nanoseconds of the clock `id`, one of `clock_id`
+    pub const CLOCK: u64 = 33;
+    /// POLL(fds, nfds, timeout_ms) -> ready: blocks until one of the `PollFd`s is ready,
+    /// or for `timeout_ms` (`u64::MAX`: forever)
+    pub const POLL: u64 = 34;
+    /// FDFLAGS(fd, flags) -> old `fd_flags`; `u64::MAX` only reads them
+    pub const FDFLAGS: u64 = 35;
 }
 
 /// READ and WRITE at this offset use the file position.
@@ -88,6 +96,7 @@ pub mod errno {
     pub const ECHILD: i64 = 10;
     pub const EAGAIN: i64 = 11;
     pub const ENOMEM: i64 = 12;
+    pub const EACCES: i64 = 13;
     pub const EFAULT: i64 = 14;
     pub const EBUSY: i64 = 16;
     pub const EEXIST: i64 = 17;
@@ -98,11 +107,14 @@ pub mod errno {
     pub const EINVAL: i64 = 22;
     pub const EMFILE: i64 = 24;
     pub const EFBIG: i64 = 27;
+    pub const ENOSPC: i64 = 28;
     pub const ESPIPE: i64 = 29;
     pub const EPIPE: i64 = 32;
     pub const ENAMETOOLONG: i64 = 36;
     pub const ENOSYS: i64 = 38;
     pub const ENOTEMPTY: i64 = 39;
+    pub const ELOOP: i64 = 40;
+    pub const EOPNOTSUPP: i64 = 95;
     pub const ETIMEDOUT: i64 = 110;
 }
 
@@ -113,11 +125,64 @@ pub mod open_flags {
     pub const TRUNC: u64 = 8;
     pub const APPEND: u64 = 16;
     pub const EXCL: u64 = 32;
+    pub const CLOEXEC: u64 = 64;
+}
+
+pub mod fd_flags {
+    pub const CLOEXEC: u64 = 1;
+}
+
+/// Descriptors are below this.
+pub const MAX_FDS: usize = 1024;
+
+/// Strings are NUL-terminated and follow each other. `fdmap` holds (parent_fd, child_fd)
+/// pairs of `u64`; with `fdmap_len` = 0 bytes the child gets every descriptor that is not
+/// close-on-exec.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SpawnArgs {
+    /// `size_of::<SpawnArgs>()`
+    pub size: u64,
+    pub path: u64,
+    pub path_len: u64,
+    pub args: u64,
+    pub args_len: u64,
+    pub env: u64,
+    pub env_len: u64,
+    pub fdmap: u64,
+    pub fdmap_len: u64,
 }
 
 pub mod futex_ops {
     pub const WAIT: u64 = 0;
     pub const WAKE: u64 = 1;
+}
+
+pub mod clock_id {
+    /// Since the Unix epoch
+    pub const REALTIME: u64 = 0;
+    /// Since boot
+    pub const MONOTONIC: u64 = 1;
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PollFd {
+    /// Ignored if negative
+    pub fd: i32,
+    pub events: i16,
+    pub revents: i16,
+}
+
+const _: () = assert!(core::mem::size_of::<PollFd>() == 8);
+
+/// The bits of `PollFd`; `ERR`, `HUP` and `NVAL` are reported even if not asked for.
+pub mod poll_events {
+    pub const IN: i16 = 0x01;
+    pub const OUT: i16 = 0x04;
+    pub const ERR: i16 = 0x08;
+    pub const HUP: i16 = 0x10;
+    pub const NVAL: i16 = 0x20;
 }
 
 pub mod mmap_prot {
@@ -140,6 +205,10 @@ pub mod aux {
 
 pub mod exit_flags {
     pub const THREAD: u64 = 1;
+    /// With `THREAD`: zero the u32 at `word` and futex-wake it
+    pub const CLEAR: u64 = 2;
+    /// With `THREAD`: unmap `addr`, `len`, which may hold the caller's stack
+    pub const UNMAP: u64 = 4;
 }
 
 pub mod rfork_flags {
@@ -149,13 +218,15 @@ pub mod rfork_flags {
     pub const RFFD: u64 = 2;
     /// Copy the parent's NS
     pub const RFNS: u64 = 4;
-    /// Do not wait for the child
+    /// The child cannot be waited for, and leaves no exit status
     pub const RFNOWAIT: u64 = 8;
     /// Start a thread of this process instead: it shares everything, and cannot be
     /// combined with RFFD or RFNS
     pub const RFMEM: u64 = 16;
     /// Start a new note group, led by the child, instead of joining the parent's
     pub const RFNOTEG: u64 = 32;
+    /// With `RFMEM`: start the thread with `tls` as its thread pointer
+    pub const RFTLS: u64 = 64;
 }
 
 #[repr(C)]

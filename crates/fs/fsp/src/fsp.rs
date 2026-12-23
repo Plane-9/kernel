@@ -287,6 +287,10 @@ pub trait ProviderType: Send + Sync {
     fn attach(&self, args: &str) -> Result<Arc<dyn FileSystemProvider>>;
 }
 
+/// The same bits as `abi::poll_events`.
+pub const POLL_IN: u32 = 0x01;
+pub const POLL_OUT: u32 = 0x04;
+
 pub trait FileSystemProvider: Send + Sync {
     /// Creates a new instance of the provider from the attachment arguments.
     ///
@@ -348,6 +352,14 @@ pub trait FileSystemProvider: Send + Sync {
         _new_name: &str,
     ) -> Result<()> {
         Err(FileSystemError::Unsupported)
+    }
+    /// Which of `POLL_IN` and `POLL_OUT` would not block on `node`.
+    fn poll(&self, _node: NodeId) -> Result<u32> {
+        Ok(POLL_IN | POLL_OUT)
+    }
+    /// How often, in milliseconds, to ask `poll` again while waiting.
+    fn poll_period(&self) -> u64 {
+        1
     }
     /// Called once when the VFS stops using this instance, before dropping it:
     /// flush pending state and release the backing resources.

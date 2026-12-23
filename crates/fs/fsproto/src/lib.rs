@@ -36,13 +36,15 @@ pub enum Kind {
     SetStat,
     Rename,
     Detach,
+    Poll,
 }
 
 impl Kind {
     fn from_u8(byte: u8) -> Option<Kind> {
         use Kind::*;
         [
-            Attach, Root, Walk, Stat, Read, ReadDir, Write, Create, Remove, SetStat, Rename, Detach,
+            Attach, Root, Walk, Stat, Read, ReadDir, Write, Create, Remove, SetStat, Rename,
+            Detach, Poll,
         ]
         .into_iter()
         .find(|kind| *kind as u8 == byte)
@@ -106,6 +108,9 @@ pub enum Op {
         new_name: String,
     },
     Detach,
+    Poll {
+        node: NodeId,
+    },
 }
 
 impl Op {
@@ -123,6 +128,7 @@ impl Op {
             Op::SetStat { .. } => Kind::SetStat,
             Op::Rename { .. } => Kind::Rename,
             Op::Detach => Kind::Detach,
+            Op::Poll { .. } => Kind::Poll,
         }
     }
 }
@@ -135,7 +141,8 @@ pub struct Reply {
 }
 
 /// What each kind answers: `Attach` an instance, `Root`, `Walk` and `Create` a node,
-/// `Stat` metadata, `Read` data, `ReadDir` entries, `Write` a count, the rest `Done`.
+/// `Stat` metadata, `Read` data, `ReadDir` entries, `Write` a count, `Poll` events, the rest
+/// `Done`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
     Instance(u64),
@@ -148,6 +155,7 @@ pub enum Answer {
     },
     Written(u32),
     Done,
+    Events(u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -221,7 +229,7 @@ impl Request {
                 w.u64(node.0);
                 w.str(name);
             }
-            Op::Stat { node } => w.u64(node.0),
+            Op::Stat { node } | Op::Poll { node } => w.u64(node.0),
             Op::Read {
                 node,
                 offset,
@@ -322,6 +330,9 @@ impl Request {
                 new_name: r.str()?,
             },
             Kind::Detach => Op::Detach,
+            Kind::Poll => Op::Poll {
+                node: node(&mut r)?,
+            },
         };
         r.end()?;
         Ok(Request { id, instance, op })
@@ -355,7 +366,7 @@ impl Reply {
                 }
                 w.opt(*next);
             }
-            Answer::Written(n) => w.u32(*n),
+            Answer::Written(n) | Answer::Events(n) => w.u32(*n),
             Answer::Done => {}
         }
         w.finish()
@@ -393,6 +404,7 @@ impl Reply {
                 }
             }
             Kind::Write => Answer::Written(r.u32()?),
+            Kind::Poll => Answer::Events(r.u32()?),
             Kind::Remove | Kind::SetStat | Kind::Rename | Kind::Detach => Answer::Done,
         };
         r.end()?;
@@ -675,6 +687,7 @@ mod tests {
             args: "a/b".to_string(),
         });
         request(Op::Root);
+        request(Op::Poll { node: NodeId(4) });
         request(Op::Read {
             node: NodeId(4),
             offset: 10,
@@ -737,6 +750,7 @@ mod tests {
             }),
         );
         reply(Kind::Remove, Ok(Answer::Done));
+        reply(Kind::Poll, Ok(Answer::Events(5)));
         for err in ERRORS {
             reply(Kind::Walk, Err(err));
         }

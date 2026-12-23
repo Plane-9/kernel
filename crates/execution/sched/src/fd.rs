@@ -1,21 +1,26 @@
-use alloc::{sync::Arc, vec::Vec};
+use alloc::{collections::BTreeSet, sync::Arc, vec::Vec};
 
 pub type Fd = usize;
 
 pub struct FdTable<F> {
     table: Vec<Option<Arc<F>>>,
+    cloexec: BTreeSet<Fd>,
 }
 
 impl<F> Clone for FdTable<F> {
     fn clone(&self) -> Self {
         Self {
             table: self.table.clone(),
+            cloexec: self.cloexec.clone(),
         }
     }
 }
 impl<F> Default for FdTable<F> {
     fn default() -> Self {
-        Self { table: Vec::new() }
+        Self {
+            table: Vec::new(),
+            cloexec: BTreeSet::new(),
+        }
     }
 }
 
@@ -24,18 +29,21 @@ impl<F> FdTable<F> {
         Self::default()
     }
 
-    /// Puts `file` in the lowest free descriptor.
-    pub fn insert(&mut self, file: F) -> Fd {
+    /// Puts `file` in the lowest free descriptor, unless all `abi::MAX_FDS` are taken.
+    pub fn insert(&mut self, file: F) -> Option<Fd> {
         self.insert_shared(Arc::new(file))
     }
 
-    fn insert_shared(&mut self, file: Arc<F>) -> Fd {
+    fn insert_shared(&mut self, file: Arc<F>) -> Option<Fd> {
         if let Some(fd) = self.table.iter().position(Option::is_none) {
             self.table[fd] = Some(file);
-            return fd;
+            return Some(fd);
+        }
+        if self.table.len() >= abi::MAX_FDS {
+            return None;
         }
         self.table.push(Some(file));
-        self.table.len() - 1
+        Some(self.table.len() - 1)
     }
 
     fn insert_shared_at(&mut self, fd: Fd, file: Arc<F>) {
@@ -59,22 +67,50 @@ impl<F> FdTable<F> {
     }
 
     pub fn remove(&mut self, fd: Fd) -> Option<Arc<F>> {
+        self.cloexec.remove(&fd);
         self.table.get_mut(fd)?.take()
+    }
+
+    /// Whether `fd` is closed by exec; `None` if it is not open.
+    pub fn cloexec(&self, fd: Fd) -> Option<bool> {
+        self.table.get(fd)?.as_ref()?;
+        Some(self.cloexec.contains(&fd))
+    }
+
+    pub fn set_cloexec(&mut self, fd: Fd, on: bool) -> Option<()> {
+        self.table.get(fd)?.as_ref()?;
+        if on {
+            self.cloexec.insert(fd);
+        } else {
+            self.cloexec.remove(&fd);
+        }
+        Some(())
+    }
+
+    /// Closes the close-on-exec descriptors. The files are returned so the caller can
+    /// drop them after releasing the table's lock.
+    pub fn close_on_exec(&mut self) -> Vec<Arc<F>> {
+        let marked = core::mem::take(&mut self.cloexec);
+        marked
+            .into_iter()
+            .filter_map(|fd| self.remove(fd))
+            .collect()
     }
 
     /// Duplicates the file descriptor `fd` to the lowest free descriptor, returning it.
     pub fn dup(&mut self, fd: Fd) -> Option<Fd> {
         let file = self.get(fd)?;
-        Some(self.insert_shared(file))
+        self.insert_shared(file)
     }
 
     /// Makes `to` the same open file as `from`, closing what `to` held.
     pub fn dup_to(&mut self, from: Fd, to: Fd) -> Option<()> {
         let file = self.get(from)?;
-        if self.table.len() <= to {
-            self.table.resize(to + 1, None);
+        if to >= abi::MAX_FDS {
+            return None;
         }
-        self.table[to] = Some(file);
+        self.cloexec.remove(&to);
+        self.insert_shared_at(to, file);
         Some(())
     }
 

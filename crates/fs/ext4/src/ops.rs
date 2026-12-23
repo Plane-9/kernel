@@ -747,31 +747,42 @@ impl Ext4 {
             let mut dir = self.tx_inode(tx, parent)?;
             check_dir(&dir)?;
             let ino = self.dir_find(tx, &dir, name)?.ok_or(Ext4Error::NotFound)?;
-            let mut inode = self.tx_inode(tx, ino)?;
-            let is_dir = inode.kind() == FileKind::Directory;
-            if is_dir && !self.dir_is_empty(tx, &inode)? {
-                return Err(Ext4Error::NotEmpty);
-            }
-
-            self.dir_remove(tx, &mut dir, name)?;
-            if is_dir {
-                self.dec_dir_links(&mut dir);
-                inode.set_links(0);
-            } else {
-                inode.set_links(inode.links().saturating_sub(1));
-            }
-            if inode.links() == 0 {
-                self.release(tx, &mut inode)?;
-            } else {
-                inode.touch(self.now(), false);
-            }
+            self.remove_entry(tx, &mut dir, name, ino)?;
             dir.touch(self.now(), true);
-            self.put_inode(tx, &mut dir)?;
-            self.put_inode(tx, &mut inode)
+            self.put_inode(tx, &mut dir)
         })
     }
 
-    /// Moves an entry; the new name must not exist yet.
+    /// Takes `name`, which leads to `ino`, out of `dir`. The caller stores `dir`.
+    fn remove_entry(
+        &self,
+        tx: &mut Transaction,
+        dir: &mut Inode,
+        name: &[u8],
+        ino: u32,
+    ) -> Result<()> {
+        let mut inode = self.tx_inode(tx, ino)?;
+        let is_dir = inode.kind() == FileKind::Directory;
+        if is_dir && !self.dir_is_empty(tx, &inode)? {
+            return Err(Ext4Error::NotEmpty);
+        }
+
+        self.dir_remove(tx, dir, name)?;
+        if is_dir {
+            self.dec_dir_links(dir);
+            inode.set_links(0);
+        } else {
+            inode.set_links(inode.links().saturating_sub(1));
+        }
+        if inode.links() == 0 {
+            self.release(tx, &mut inode)?;
+        } else {
+            inode.touch(self.now(), false);
+        }
+        self.put_inode(tx, &mut inode)
+    }
+
+    /// Moves an entry, replacing a file or an empty directory already there.
     pub fn rename(
         &self,
         old_parent: u32,
@@ -796,8 +807,21 @@ impl Ext4 {
             };
             let target = new_dir.as_ref().unwrap_or(&old_dir);
             check_dir(target)?;
-            if self.dir_find(tx, target, new_name)?.is_some() {
-                return Err(Ext4Error::AlreadyExists);
+            if let Some(existing) = self.dir_find(tx, target, new_name)? {
+                if existing == ino {
+                    return Ok(());
+                }
+                let is_dir = |inode: Inode| inode.kind() == FileKind::Directory;
+                match (
+                    is_dir(self.tx_inode(tx, ino)?),
+                    is_dir(self.tx_inode(tx, existing)?),
+                ) {
+                    (false, true) => return Err(Ext4Error::IsADirectory),
+                    (true, false) => return Err(Ext4Error::NotADirectory),
+                    _ => {}
+                }
+                let dir = new_dir.as_mut().unwrap_or(&mut old_dir);
+                self.remove_entry(tx, dir, new_name, existing)?;
             }
 
             let mut inode = self.tx_inode(tx, ino)?;

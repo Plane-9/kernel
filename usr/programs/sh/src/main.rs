@@ -35,7 +35,7 @@ fn on_note(note: &str) {
 }
 
 fn set_cursor(shape: &str) {
-    console_control(&format!("cursor {}", shape));
+    console_control(&format!("cursor={}", shape));
 }
 
 pub fn console_control(command: &str) {
@@ -51,7 +51,7 @@ pub fn foreground() -> u64 {
         .and_then(|state| {
             state
                 .lines()
-                .find_map(|line| line.strip_prefix("fg ")?.parse().ok())
+                .find_map(|line| line.strip_prefix("fg=")?.parse().ok())
         })
         .unwrap_or(0)
 }

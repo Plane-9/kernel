@@ -10,7 +10,7 @@ x86_64.workspace = true
 spin.workspace = true
 uart_16550 = "0.8.0"
 lazy_static = { version = "1.5.1", features = ["spin_no_std"] }
-virtio-drivers = { version = "0.13", default-features = false, features = ["alloc"] }
+virtio-drivers = { git = "https://github.com/Plane-9/virtio-drivers", rev = "71958668d44ff6b729642ffa38fbd7c78e353331", default-features = false, features = ["alloc"] }
 pic8259 = "0.11.0"
 pc-keyboard = "0.8.0"
 memory = { path = "../../crates/memory" }

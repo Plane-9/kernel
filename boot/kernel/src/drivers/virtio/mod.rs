@@ -54,7 +54,11 @@ fn virt(paddr: u64) -> NonNull<u8> {
 pub struct KernelHal;
 
 unsafe impl Hal for KernelHal {
-    fn dma_alloc(pages: usize, _: BufferDirection) -> (PhysAddr, NonNull<u8>) {
+    fn dma_alloc(
+        pages: usize,
+        _: BufferDirection,
+        _access_platform: bool,
+    ) -> (PhysAddr, NonNull<u8>) {
         assert!(pages > 0 && pages < DMA_PAGES);
         let paddr = {
             let mut pool = POOL.lock();
@@ -69,7 +73,12 @@ unsafe impl Hal for KernelHal {
         (paddr as PhysAddr, virt(paddr))
     }
 
-    unsafe fn dma_dealloc(paddr: PhysAddr, _: NonNull<u8>, pages: usize) -> i32 {
+    unsafe fn dma_dealloc(
+        paddr: PhysAddr,
+        _: NonNull<u8>,
+        pages: usize,
+        _access_platform: bool,
+    ) -> i32 {
         let mut pool = POOL.lock();
         let i = (paddr as u64 - pool.0) / 4096;
         pool.1 &= !(((1u64 << pages) - 1) << i);
@@ -81,8 +90,12 @@ unsafe impl Hal for KernelHal {
         virt(paddr as u64)
     }
 
-    unsafe fn share(buffer: NonNull<[u8]>, dir: BufferDirection) -> PhysAddr {
-        let (paddr, v) = Self::dma_alloc(buffer.len().div_ceil(4096), dir);
+    unsafe fn share(
+        buffer: NonNull<[u8]>,
+        dir: BufferDirection,
+        access_platform: bool,
+    ) -> PhysAddr {
+        let (paddr, v) = Self::dma_alloc(buffer.len().div_ceil(4096), dir, access_platform);
         if dir != BufferDirection::DeviceToDriver {
             unsafe {
                 v.as_ptr()
@@ -92,13 +105,18 @@ unsafe impl Hal for KernelHal {
         paddr
     }
 
-    unsafe fn unshare(paddr: PhysAddr, buffer: NonNull<[u8]>, dir: BufferDirection) {
+    unsafe fn unshare(
+        paddr: PhysAddr,
+        buffer: NonNull<[u8]>,
+        dir: BufferDirection,
+        access_platform: bool,
+    ) {
         let v = virt(paddr as u64);
         unsafe {
             if dir != BufferDirection::DriverToDevice {
                 v.as_ptr().copy_to(buffer.as_ptr() as *mut u8, buffer.len());
             }
-            Self::dma_dealloc(paddr, v, buffer.len().div_ceil(4096));
+            Self::dma_dealloc(paddr, v, buffer.len().div_ceil(4096), access_platform);
         }
     }
 }
@@ -134,7 +152,10 @@ fn attach(root: &mut PciRoot<PortCam>, function: DeviceFunction, driver: &dyn Vi
 
     root.set_command(function, Command::MEMORY_SPACE | Command::BUS_MASTER);
 
-    let transport = match PciTransport::new::<KernelHal, _>(root, function) {
+    // SAFETY: this is the only driver for `device_function`, and nothing else
+    // accesses the device while the transport exists.
+    let transport = unsafe { PciTransport::new::<KernelHal, _>(root, function) };
+    let transport = match transport {
         Ok(transport) => transport,
         Err(e) => {
             kerror!("{}: PciTransport creation failed: {:?}", name, e);

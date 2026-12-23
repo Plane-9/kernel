@@ -822,9 +822,9 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "safe-mmio"
-version = "0.3.2"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e885ed64c91774b671612cb99dda2ede3738b0aa2d39a85a1471b20bf09eabe0"
+checksum = "28132dcc6a3081625d0370e0685bb32ea0fe5f99617a698173df87e9f81f35ec"
 dependencies = [
  "zerocopy",
 ]
@@ -1137,15 +1137,13 @@ name = "vfs"
 version = "0.1.0"
 dependencies = [
  "fsp",
- "ramfs",
  "spin",
 ]
 
 [[package]]
 name = "virtio-drivers"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cfdc1c628cdd8ce7c3b9e65a8ed550d0338e9ef9f911e729666f1cce097de2f7"
+version = "0.14.0"
+source = "git+https://github.com/Plane-9/virtio-drivers?rev=71958668d44ff6b729642ffa38fbd7c78e353331#71958668d44ff6b729642ffa38fbd7c78e353331"
 dependencies = [
  "bitflags 2.13.2",
  "enumn",

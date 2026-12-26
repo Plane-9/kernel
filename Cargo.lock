@@ -54,6 +54,7 @@ dependencies = [
  "bootloader",
  "init",
  "ovmf-prebuilt",
+ "tar",
 ]
 
 [[package]]
@@ -549,8 +550,8 @@ dependencies = [
  "spin",
  "time",
  "uart_16550",
- "userbin",
  "users",
+ "ustar",
  "vfs",
  "virtio-drivers",
  "x86_64",
@@ -1107,10 +1108,6 @@ dependencies = [
  "httparse",
  "log",
 ]
-
-[[package]]
-name = "userbin"
-version = "0.1.0"
 
 [[package]]
 name = "users"

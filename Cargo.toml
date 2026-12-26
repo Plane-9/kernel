@@ -14,7 +14,6 @@ members = [
     "crates/console",
     "crates/execution/galadriel",
     "crates/execution/sched", 
-    "crates/execution/userbin",
     "crates/execution/time",
     "crates/net/net",
     "crates/abi",
@@ -44,3 +43,4 @@ ovmf-prebuilt = "0.2.4"
 [build-dependencies]
 init = { path = "boot/init", artifact = "bin", target = "x86_64-unknown-none" }
 bootloader = "0.11.17"
+tar = { version = "0.4", default-features = false }

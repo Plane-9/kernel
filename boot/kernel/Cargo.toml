@@ -20,11 +20,11 @@ fsp.workspace = true
 block = { path = "../../crates/fs/block" }
 ramfs = { path = "../../crates/fs/ramfs" }
 ext4 = { path = "../../crates/fs/ext4" }
+ustar = { path = "../../crates/fs/ustar" }
 keys = { path = "../../crates/auth/keys" }
 users = { path = "../../crates/auth/users" }
 galadriel = { path = "../../crates/execution/galadriel" }
 sched = { path = "../../crates/execution/sched" }
-userbin = { path = "../../crates/execution/userbin" }
 time = { path = "../../crates/execution/time" }
 abi = { path = "../../crates/abi" }
 fsproto.workspace = true

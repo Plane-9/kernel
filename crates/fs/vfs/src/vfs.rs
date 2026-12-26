@@ -664,6 +664,19 @@ impl Vfs {
         Ok(instance)
     }
 
+    /// Returns whether `instance` runs the provider type `name`.
+    pub fn is_provided_by(&self, instance: InstanceId, name: &str) -> bool {
+        let state = self.state.lock();
+        let mounted = state.mounts.get(&instance).and_then(Weak::upgrade);
+        match mounted {
+            Some(mount) => mount.spec.provider == name,
+            None => state
+                .by_spec
+                .iter()
+                .any(|(spec, &id)| id == instance && spec.provider == name),
+        }
+    }
+
     pub fn provider(&self, instance: InstanceId) -> Result<Arc<dyn FileSystemProvider>> {
         self.state
             .lock()

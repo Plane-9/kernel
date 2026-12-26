@@ -715,7 +715,19 @@ fn sys_stat(path_ptr: u64, path_len: u64, stat_ptr: u64) -> SysResult {
 
 fn sys_fstat(fd: u64, stat_ptr: u64) -> SysResult {
     let file = task::fds().lock().get(fd as Fd).ok_or(EBADF)?;
-    let node = file.node().ok_or(EINVAL)?;
+    let Some(node) = file.node() else {
+        let owner = fs::owner();
+        let pipe = Stat {
+            struct_size: size_of::<Stat>() as u32,
+            kind: kind::PIPE,
+            mode: 0o600,
+            nlink: 1,
+            uid: owner.uid,
+            gid: owner.gid,
+            ..Default::default()
+        };
+        return write_stat(stat_ptr, &pipe);
+    };
     let meta = fs::stat_for(node).map_err(|_| EIO)?;
     write_stat(stat_ptr, &to_stat(node, &meta))
 }
@@ -739,6 +751,9 @@ fn write_stat(out_ptr: u64, st: &Stat) -> SysResult {
 fn to_stat(node: Node, meta: &Metadata) -> Stat {
     let kind = match meta.kind {
         NodeData::Directory => kind::DIR,
+        NodeData::File { .. } if fs::with_vfs(|vfs| vfs.is_provided_by(node.instance, "dev")) => {
+            kind::DEVICE
+        }
         NodeData::File { .. } => kind::FILE,
         NodeData::Symlink { .. } => kind::SYMLINK,
         NodeData::Attachment(_) => kind::ATTACHMENT,

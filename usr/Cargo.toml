@@ -5,8 +5,7 @@ members = ["plane9", "programs/*"]
 [workspace.dependencies]
 plane9 = { path = "plane9" }
 abi = { path = "../crates/abi" }
-fsp = { path = "../crates/fs/fsp" }
-fsproto = { path = "../crates/fs/fsproto" }
+fsp-server = { git = "https://github.com/Plane-9/fsp", rev = "2fe33b746383415646ef17ef7bab16a2c47e8325" }
 
 [profile.release]
 panic = "abort"

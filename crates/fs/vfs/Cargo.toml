@@ -6,4 +6,4 @@ license.workspace = true
 
 [dependencies]
 spin = "0.9"
-fsp = { path = "../fsp" }
+fsp.workspace = true

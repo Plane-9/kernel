@@ -1,9 +1,0 @@
-[package]
-name = "init"
-version = "0.1.0"
-edition = "2024"
-build = "../../plane9/link.rs"
-
-[dependencies]
-plane9.workspace = true
-abi.workspace = true

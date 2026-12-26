@@ -12,8 +12,12 @@
 //! - [`pci_irq`]: the interrupt lines of PCI devices.
 //! - [`serial`]: the COM1 UART, used for kernel logs.
 //! - [`framebuffer`]: pixel output and font rendering.
+//! - [`fw_cfg`]: files that QEMU passes to the kernel.
+//! - [`debugcon`]: the debug console of QEMU.
 
+pub mod debugcon;
 pub mod framebuffer;
+pub mod fw_cfg;
 pub mod pci;
 pub mod pci_irq;
 pub mod pit;

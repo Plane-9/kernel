@@ -16,6 +16,8 @@ mod drivers;
 mod exec;
 mod fs;
 mod input;
+mod params;
+mod power;
 mod rng;
 mod syscall;
 mod task;

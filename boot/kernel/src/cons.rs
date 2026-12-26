@@ -4,7 +4,10 @@ use alloc::boxed::Box;
 use console::{Color, Console, CursorShape, font::NotoSansMonoFont};
 use spin::Mutex;
 
-use crate::drivers::framebuffer::FramebufferWriter;
+use crate::{
+    drivers::{debugcon, framebuffer::FramebufferWriter},
+    params::{self, Serial},
+};
 
 static CONSOLE: Mutex<Option<Console<FramebufferScreen>>> = Mutex::new(None);
 
@@ -130,14 +133,25 @@ pub fn set_font_weight(weight: u16) {
 
 /// Writes to the screen and the serial port, so the console works from either.
 pub fn write_terminal(args: core::fmt::Arguments) {
-    crate::serial_print!("{}", args);
+    copy_terminal(args);
     _print(args);
 }
 
 /// Like `backspace`, also on the serial port.
 pub fn backspace_terminal() {
-    crate::serial_print!("\x08");
+    copy_terminal(format_args!("\x08"));
     backspace();
+}
+
+/// Copies terminal output to the ports that the parameters choose.
+fn copy_terminal(args: core::fmt::Arguments) {
+    let params = params::get();
+    if params.serial == Serial::All {
+        crate::serial_print!("{}", args);
+    }
+    if params.debugcon {
+        debugcon::print(args);
+    }
 }
 
 #[doc(hidden)]

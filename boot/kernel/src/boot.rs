@@ -2,6 +2,7 @@
 
 //! Boot sequence.
 //!
+//! 0. parameters, from QEMU.
 //! 1. cpu        GDT, IDT and page protections
 //! 2. memory     heap, DMA pool, frame allocator
 //! 3. console    framebuffer and screen logging.
@@ -28,9 +29,11 @@ use crate::{
     arch::{self, gdt, interrupts},
     cons,
     drivers::{self, framebuffer::FramebufferWriter, pit::FREQUENCY_HZ, virtio},
-    exec,
+    exec::{self, ExecError},
     fs::{self, providers::dev::disks},
-    input, log, task,
+    input, log,
+    params::{self, Root},
+    power, task,
 };
 
 pub fn main(boot_info: &'static mut BootInfo) -> ! {
@@ -54,9 +57,11 @@ pub fn main(boot_info: &'static mut BootInfo) -> ! {
         core::slice::from_raw_parts(addr as *const u8, *ramdisk_len as usize)
     });
 
+    params::init();
     init_cpu();
     init_memory(offset, memory_regions);
     init_console(framebuffer);
+    params::report();
     init_filesystem();
     init_devices();
     init_tasks();
@@ -121,9 +126,18 @@ fn start_userland(ramdisk: &[u8]) -> ! {
     install_bin(ramdisk);
 
     let root = root_spec();
-    let args: Vec<&str> = root.iter().map(String::as_str).collect();
-    let init = exec::spawn_path("init", &Path::new("/bin/init").unwrap(), &args)
-        .expect("failed to spawn init");
+    // `root=` is replaced by the resolved one.
+    let args: Vec<&str> = params::text()
+        .split_whitespace()
+        .filter(|word| !word.starts_with("root="))
+        .chain(root.as_deref())
+        .collect();
+    let path = params::get().init;
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let init = Path::new(path)
+        .map_err(ExecError::Io)
+        .and_then(|path| exec::spawn_path(name, &path, &args))
+        .unwrap_or_else(|e| panic!("failed to start {path}: {e:?}"));
     kok!("init started");
 
     // After init, so init is PID 1.
@@ -134,10 +148,17 @@ fn start_userland(ramdisk: &[u8]) -> ! {
 }
 
 fn root_spec() -> Option<String> {
-    let (name, _) = disks()
-        .into_iter()
-        .find(|(_, disk)| ext4::Ext4::probe(&**disk))?;
-    kok!("root filesystem found on /dev/{}", name);
+    let name = match params::get().root {
+        Root::Ram => return None,
+        Root::Device(device) => String::from(device.strip_prefix("/dev/").unwrap_or(device)),
+        Root::Auto => {
+            let (name, _) = disks()
+                .into_iter()
+                .find(|(_, disk)| ext4::Ext4::probe(&**disk))?;
+            kok!("root filesystem found on /dev/{}", name);
+            name
+        }
+    };
     Some(format!("root=//:ext4/:/dev/{}", name))
 }
 
@@ -176,6 +197,9 @@ pub fn panic_handler(info: &core::panic::PanicInfo) -> ! {
     // Prevents double panics
     if !PANICKING.swap(true, Ordering::SeqCst) {
         log::panic(info);
+    }
+    if params::get().exit_on_panic {
+        let _ = power::off(power::PANIC_STATUS);
     }
     halt_loop()
 }

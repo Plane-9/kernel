@@ -2,6 +2,8 @@ use core::fmt::Write;
 
 use uart_16550::{Config, Uart16550Tty, backend::PioBackend};
 
+use crate::params::{self, Serial};
+
 pub fn serial() -> Uart16550Tty<PioBackend> {
     // Connects to the serial port at 0x3F8 (COM1) with default configuration
     unsafe { Uart16550Tty::new_port(0x3F8, Config::default()) }
@@ -14,6 +16,9 @@ lazy_static::lazy_static! {
 
 #[doc(hidden)]
 pub fn _serial_print(args: core::fmt::Arguments) {
+    if params::get().serial == Serial::Off {
+        return;
+    }
     // Interrupts are disabled while the lock is held so an interrupt handler
     // that also logs to serial can never deadlock on it.
     x86_64::instructions::interrupts::without_interrupts(|| {

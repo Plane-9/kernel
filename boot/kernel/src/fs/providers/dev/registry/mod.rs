@@ -1,7 +1,9 @@
+mod boot;
 mod cons;
 pub(super) mod disk;
 pub(super) mod net;
 mod null;
+mod power;
 mod random;
 mod time;
 
@@ -20,6 +22,8 @@ pub fn register_default_devices() -> Result<()> {
     cons::register()?;
     time::register()?;
     random::register()?;
+    boot::register()?;
+    power::register()?;
     Ok(())
 }
 

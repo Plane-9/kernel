@@ -20,6 +20,7 @@ use x86_64::{instructions::interrupts, structures::paging::PageTableFlags};
 
 use crate::{
     arch::{fpu::FpuState, syscall::TrapFrame},
+    drivers::virtio::blk,
     fs::{self, DIR_PERMS, FILE_PERMS, File, SYMLINK_PERMS, UserPath},
     task::{self, Action, End, Fd},
 };
@@ -931,8 +932,12 @@ fn sys_futex(addr: u64, op: u64, value: u64, timeout_ns: u64) -> SysResult {
     }
 }
 
-fn sys_fsync(_fd: u64) -> SysResult {
-    Ok(0) // TODO: implement fsync when we have a filesystem that supports it
+/// The filesystems write through to the disks, so only what those still hold is left.
+fn sys_fsync(fd: u64) -> SysResult {
+    let file = task::fds().lock().get(fd as Fd).ok_or(EBADF)?;
+    file.node().ok_or(EINVAL)?;
+    blk::flush_all().map_err(errno)?;
+    Ok(0)
 }
 
 fn sys_rfork(flags: u64, stack: u64, tls: u64, frame: &TrapFrame) -> SysResult {

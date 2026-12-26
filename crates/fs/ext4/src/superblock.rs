@@ -14,6 +14,7 @@ pub(crate) const SB_FREE_BLOCKS_HI: usize = 0x158;
 pub(crate) const SB_FREE_INODES: usize = 0x10;
 pub(crate) const SB_WTIME: usize = 0x30;
 pub(crate) const SB_INCOMPAT: usize = 0x60;
+pub(crate) const SB_LAST_ORPHAN: usize = 0xE8;
 
 #[derive(Debug, Clone)]
 pub struct Superblock {

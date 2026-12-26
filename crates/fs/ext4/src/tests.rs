@@ -232,7 +232,12 @@ impl Image {
     }
 
     fn ls(&self, path: &str) -> String {
-        String::from_utf8(self.debugfs(&format!("ls -p {path}"))).unwrap()
+        let out = String::from_utf8(self.debugfs(&format!("ls -p {path}"))).unwrap();
+        // debugfs also lists deleted entries, with inode 0.
+        out.lines()
+            .filter(|line| !line.starts_with("/0/"))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 
@@ -755,4 +760,92 @@ fn provider_stores_attachments() {
     img.fsck();
     let stat = String::from_utf8(img.debugfs("stat /disk2")).unwrap();
     assert!(stat.contains("//:ext4/:/dev/blk1"), "{stat}");
+}
+
+#[test]
+fn removed_files_live_until_they_are_closed() {
+    for (name, opts, size) in configs() {
+        let img = image(&format!("orphan-{name}"), opts, size);
+        let disk = img.disk();
+        let fs = mount(&disk);
+        let new = |name: &[u8]| {
+            let ino = fs
+                .create(ROOT_INODE, name, NewNode::File, 0o644, Owner::default())
+                .unwrap();
+            fs.write(ino, 0, name).unwrap();
+            fs.open(ino).unwrap();
+            ino
+        };
+        let files = [new(b"a"), new(b"b"), new(b"c")];
+        fs.open(files[0]).unwrap();
+        fs.unlink(ROOT_INODE, b"a").unwrap();
+        // Replacing a file removes it too.
+        fs.rename(ROOT_INODE, b"empty", ROOT_INODE, b"b").unwrap();
+        fs.unlink(ROOT_INODE, b"c").unwrap();
+
+        fs.close(files[0]).unwrap();
+        fs.write(files[0], 1, b"nother").unwrap();
+        let mut buf = [0; 16];
+        let inode = fs.read_inode(files[0]).unwrap();
+        assert_eq!(fs.read_at(&inode, 0, &mut buf).unwrap(), 7);
+        assert_eq!(&buf[..7], b"another", "{name}");
+
+        // From the middle of the list, then its ends.
+        for file in [files[1], files[0], files[2]] {
+            fs.close(file).unwrap();
+            assert_eq!(fs.write(file, 0, b"x"), Err(Ext4Error::Stale), "{name}");
+            assert_eq!(fs.open(file), Err(Ext4Error::Stale), "{name}");
+        }
+        fs.unmount().unwrap();
+        img.save(&disk);
+        img.fsck();
+    }
+}
+
+#[test]
+fn an_open_removed_directory_takes_no_entries() {
+    let img = image("orphan-dir", MODERN, "32M");
+    let disk = img.disk();
+    let fs = mount(&disk);
+    let owner = Owner::default();
+    let dir = fs
+        .create(ROOT_INODE, b"d", NewNode::Directory, 0o755, owner)
+        .unwrap();
+    fs.open(dir).unwrap();
+    fs.unlink(ROOT_INODE, b"d").unwrap();
+    assert_eq!(
+        fs.create(dir, b"x", NewNode::File, 0o644, owner),
+        Err(Ext4Error::Stale)
+    );
+    fs.close(dir).unwrap();
+    fs.unmount().unwrap();
+    img.save(&disk);
+    img.fsck();
+}
+
+#[test]
+fn orphans_are_freed_after_a_crash() {
+    for (name, opts, size) in configs() {
+        let img = image(&format!("orphan-crash-{name}"), opts, size);
+        let disk = img.disk();
+        let fs = mount(&disk);
+        for (file, path) in [("/hello.txt", "hello.txt"), ("/big.txt", "big.txt")] {
+            fs.open(ino(&fs, file)).unwrap();
+            fs.unlink(ROOT_INODE, path.as_bytes()).unwrap();
+        }
+        // The machine stops here, without closing or unmounting.
+        img.save(&disk);
+
+        // Without a journal the next mount frees them itself.
+        if name == "script" {
+            let fs = mount(&disk);
+            assert!(fs.is_writable());
+            fs.unmount().unwrap();
+            img.save(&disk);
+            img.fsck();
+        } else {
+            img.recover();
+        }
+        assert!(!img.ls("/").contains("hello.txt"));
+    }
 }

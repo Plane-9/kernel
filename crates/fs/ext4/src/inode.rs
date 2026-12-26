@@ -227,6 +227,15 @@ impl Inode {
         put_u32(&mut self.raw, 0x14, secs as u32);
     }
 
+    /// Returns the next orphan. The list reuses the field of the deletion time.
+    pub(crate) fn next_orphan(&self) -> u32 {
+        u32_at(&self.raw, 0x14)
+    }
+
+    pub(crate) fn set_next_orphan(&mut self, ino: u32) {
+        put_u32(&mut self.raw, 0x14, ino);
+    }
+
     /// Stores a time, with the two extra epoch bits when the inode has room for them.
     pub(crate) fn set_time(&mut self, at: usize, extra: Option<usize>, secs: u64) {
         let secs = secs.min((1 << 34) - 1) as i64;

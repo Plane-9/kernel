@@ -11,6 +11,7 @@ use crate::{
     inode::{
         EXTENTS_FL, FileKind, INDEX_FL, Inode, LOCKED_FL, ROOT_INODE, S_IFDIR, S_IFLNK, S_IFREG,
     },
+    superblock::{self, SB_LAST_ORPHAN, SUPERBLOCK_OFFSET, SUPERBLOCK_SIZE},
     transaction::Transaction,
 };
 
@@ -56,28 +57,14 @@ fn file_type(inode: &Inode) -> u8 {
     }
 }
 
-fn check_live(inode: &Inode) -> Result<()> {
+/// A removed directory takes no new entries, even while it is open.
+fn check_dir(inode: &Inode) -> Result<()> {
     if inode.links() == 0 || inode.mode() == 0 {
         return Err(Ext4Error::Stale);
     }
-    Ok(())
-}
-
-fn check_dir(inode: &Inode) -> Result<()> {
-    check_live(inode)?;
     match inode.kind() {
         FileKind::Directory => Ok(()),
         _ => Err(Ext4Error::NotADirectory),
-    }
-}
-
-fn check_file(inode: &Inode) -> Result<()> {
-    check_live(inode)?;
-    match inode.kind() {
-        FileKind::Regular if inode.flags() & LOCKED_FL != 0 => Err(Ext4Error::ReadOnly),
-        FileKind::Regular => Ok(()),
-        FileKind::Directory => Err(Ext4Error::IsADirectory),
-        _ => Err(Ext4Error::NotRegularFile),
     }
 }
 
@@ -111,6 +98,126 @@ impl DataRun {
 }
 
 impl Ext4 {
+    /// Fails if the inode was removed, unless a file still has it open.
+    pub(crate) fn check_live(&self, inode: &Inode) -> Result<()> {
+        if inode.mode() == 0 || (inode.links() == 0 && !self.is_open(inode.ino)) {
+            return Err(Ext4Error::Stale);
+        }
+        Ok(())
+    }
+
+    fn check_file(&self, inode: &Inode) -> Result<()> {
+        self.check_live(inode)?;
+        match inode.kind() {
+            FileKind::Regular if inode.flags() & LOCKED_FL != 0 => Err(Ext4Error::ReadOnly),
+            FileKind::Regular => Ok(()),
+            FileKind::Directory => Err(Ext4Error::IsADirectory),
+            _ => Err(Ext4Error::NotRegularFile),
+        }
+    }
+
+    fn is_open(&self, ino: u32) -> bool {
+        self.open.lock().contains_key(&ino)
+    }
+
+    /// Keeps an inode usable until `close`, even once it has no links.
+    pub fn open(&self, ino: u32) -> Result<()> {
+        // No removal can happen between the check and the count.
+        let _guard = self.lock.read();
+        self.check_live(&self.inode(ino)?)?;
+        *self.open.lock().entry(ino).or_insert(0) += 1;
+        Ok(())
+    }
+
+    /// Ends an `open`. The last one frees an inode without links.
+    pub fn close(&self, ino: u32) -> Result<()> {
+        {
+            let mut open = self.open.lock();
+            match open.get_mut(&ino) {
+                Some(count) if *count > 1 => {
+                    *count -= 1;
+                    return Ok(());
+                }
+                _ => open.remove(&ino),
+            };
+        }
+        if self.orphans.lock().contains(&ino) {
+            self.release_orphan(ino)?;
+        }
+        Ok(())
+    }
+
+    /// Reads the list of orphans that starts at `first`.
+    pub(crate) fn load_orphans(&self, first: u32) -> Result<()> {
+        let mut orphans = Vec::new();
+        let mut next = first;
+        while next != 0 {
+            if orphans.contains(&next) {
+                return Err(Ext4Error::Corrupt("the orphan list has a loop"));
+            }
+            orphans.push(next);
+            next = self.inode(next)?.next_orphan();
+        }
+        *self.orphans.lock() = orphans;
+        Ok(())
+    }
+
+    /// Frees every orphan. Those with links were being truncated elsewhere, and are left alone.
+    pub(crate) fn release_orphans(&self) -> Result<()> {
+        let orphans = self.orphans.lock().clone();
+        for ino in orphans {
+            if self.read_inode(ino)?.links() == 0 {
+                self.release_orphan(ino)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn set_first_orphan(&self, tx: &mut Transaction, ino: u32) -> Result<()> {
+        let bs = self.bs();
+        let start = (SUPERBLOCK_OFFSET % bs) as usize;
+        let block = tx.block_mut(self, SUPERBLOCK_OFFSET / bs)?;
+        let raw = &mut block[start..start + SUPERBLOCK_SIZE];
+        put_u32(raw, SB_LAST_ORPHAN, ino);
+        superblock::seal(raw);
+        Ok(())
+    }
+
+    /// Lists an inode as an orphan, so that it is freed even after a crash.
+    /// The caller stores `inode`.
+    fn add_orphan(&self, tx: &mut Transaction, inode: &mut Inode) -> Result<()> {
+        inode.set_next_orphan(self.orphans.lock().first().copied().unwrap_or(0));
+        self.set_first_orphan(tx, inode.ino)?;
+        tx.orphan = Some(inode.ino);
+        Ok(())
+    }
+
+    fn release_orphan(&self, ino: u32) -> Result<()> {
+        self.update(|tx| {
+            let (previous, next) = {
+                let orphans = self.orphans.lock();
+                let Some(at) = orphans.iter().position(|&orphan| orphan == ino) else {
+                    return Ok(());
+                };
+                let previous = at.checked_sub(1).map(|before| orphans[before]);
+                (previous, orphans.get(at + 1).copied().unwrap_or(0))
+            };
+            match previous {
+                None => self.set_first_orphan(tx, next)?,
+                Some(previous) => {
+                    let mut previous = self.tx_inode(tx, previous)?;
+                    previous.set_next_orphan(next);
+                    self.put_inode(tx, &mut previous)?;
+                }
+            }
+            let mut inode = self.tx_inode(tx, ino)?;
+            self.release(tx, &mut inode)?;
+            self.put_inode(tx, &mut inode)
+        })?;
+        self.orphans.lock().retain(|&orphan| orphan != ino);
+        Ok(())
+    }
+
     fn bs(&self) -> u64 {
         self.sb.block_size as u64
     }
@@ -344,7 +451,7 @@ impl Ext4 {
         let buf = &buf[..buf.len().min(MAX_WRITE)];
         self.update(|tx| {
             let mut inode = self.tx_inode(tx, ino)?;
-            check_file(&inode)?;
+            self.check_file(&inode)?;
             self.ensure_extents(&mut inode)?;
             self.write_file(tx, &mut inode, offset, buf)?;
             inode.touch(self.now(), true);
@@ -366,9 +473,9 @@ impl Ext4 {
     pub fn set_attr(&self, ino: u32, attr: &Attr) -> Result<()> {
         self.update(|tx| {
             let mut inode = self.tx_inode(tx, ino)?;
-            check_live(&inode)?;
+            self.check_live(&inode)?;
             if let Some(size) = attr.size {
-                check_file(&inode)?;
+                self.check_file(&inode)?;
                 self.resize(tx, &mut inode, size)?;
             }
             if let Some(perm) = attr.perm {
@@ -774,7 +881,10 @@ impl Ext4 {
         } else {
             inode.set_links(inode.links().saturating_sub(1));
         }
-        if inode.links() == 0 {
+        if inode.links() == 0 && self.is_open(ino) {
+            self.add_orphan(tx, &mut inode)?;
+            inode.touch(self.now(), false);
+        } else if inode.links() == 0 {
             self.release(tx, &mut inode)?;
         } else {
             inode.touch(self.now(), false);

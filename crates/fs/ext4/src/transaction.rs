@@ -15,6 +15,8 @@ pub(crate) struct Transaction {
     pub groups: BTreeSet<u64>,
     pub free_blocks: i64,
     pub free_inodes: i64,
+    /// The inode this adds to the orphan list, if any.
+    pub orphan: Option<u32>,
 }
 
 impl Transaction {

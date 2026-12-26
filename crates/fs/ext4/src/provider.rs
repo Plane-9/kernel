@@ -102,12 +102,13 @@ impl<S: DeviceSource> Ext4Fs<S> {
         &self.fs
     }
 
-    fn open(&self, node: NodeId) -> Result<Inode> {
+    fn inode(&self, node: NodeId) -> Result<Inode> {
         let ino = node.0 as u32;
         let inode = self.fs.read_inode(ino)?;
-        if inode.links() == 0 || inode.generation() != (node.0 >> 32) as u32 {
+        if inode.generation() != (node.0 >> 32) as u32 {
             return Err(FileSystemError::Stale);
         }
+        self.fs.check_live(&inode)?;
         Ok(inode)
     }
 
@@ -163,7 +164,7 @@ impl<S: DeviceSource> FileSystemProvider for Ext4Fs<S> {
     }
 
     fn walk(&self, node: NodeId, name: &str) -> Result<NodeId> {
-        let dir = self.open(node)?;
+        let dir = self.inode(node)?;
         let ino = self
             .fs
             .lookup(&dir, name.as_bytes())?
@@ -172,7 +173,7 @@ impl<S: DeviceSource> FileSystemProvider for Ext4Fs<S> {
     }
 
     fn stat(&self, node: NodeId) -> Result<Metadata> {
-        let inode = self.open(node)?;
+        let inode = self.inode(node)?;
         let kind = match inode.kind() {
             FileKind::Regular => NodeData::File {
                 size: Some(inode.size()),
@@ -194,7 +195,7 @@ impl<S: DeviceSource> FileSystemProvider for Ext4Fs<S> {
     }
 
     fn read(&self, node: NodeId, offset: u64, buf: &mut [u8]) -> Result<usize> {
-        let inode = self.open(node)?;
+        let inode = self.inode(node)?;
         match inode.kind() {
             FileKind::Regular => Ok(self.fs.read_at(&inode, offset, buf)?),
             FileKind::Directory => Err(FileSystemError::IsADirectory),
@@ -208,7 +209,7 @@ impl<S: DeviceSource> FileSystemProvider for Ext4Fs<S> {
         _cursor: u64,
         out: &mut Vec<FsDirEntry>,
     ) -> Result<Option<u64>> {
-        let dir = self.open(node)?;
+        let dir = self.inode(node)?;
         for entry in self.fs.read_dir(&dir)? {
             if entry.name == b"." || entry.name == b".." {
                 continue;
@@ -235,7 +236,7 @@ impl<S: DeviceSource> FileSystemProvider for Ext4Fs<S> {
     }
 
     fn write(&self, node: NodeId, offset: u64, buf: &[u8]) -> Result<usize> {
-        let inode = self.open(node)?;
+        let inode = self.inode(node)?;
         Ok(self.fs.write(inode.ino, offset, buf)?)
     }
 
@@ -247,7 +248,7 @@ impl<S: DeviceSource> FileSystemProvider for Ext4Fs<S> {
         perms: Permissions,
         owner: Owner,
     ) -> Result<NodeId> {
-        let dir = self.open(parent)?;
+        let dir = self.inode(parent)?;
         let spec = match &data {
             NodeData::Attachment(spec) => encode_spec(spec)?,
             _ => String::new(),
@@ -268,12 +269,12 @@ impl<S: DeviceSource> FileSystemProvider for Ext4Fs<S> {
     }
 
     fn remove(&self, parent: NodeId, name: &str) -> Result<()> {
-        let dir = self.open(parent)?;
+        let dir = self.inode(parent)?;
         Ok(self.fs.unlink(dir.ino, name.as_bytes())?)
     }
 
     fn set_stat(&self, node: NodeId, changes: &StatChanges) -> Result<()> {
-        let inode = self.open(node)?;
+        let inode = self.inode(node)?;
         let attr = Attr {
             perm: changes.perms.map(|p| p.to_bits()),
             uid: changes.uid,
@@ -309,8 +310,8 @@ impl<S: DeviceSource> FileSystemProvider for Ext4Fs<S> {
         new_parent: NodeId,
         new_name: &str,
     ) -> Result<()> {
-        let old_dir = self.open(old_parent)?;
-        let new_dir = self.open(new_parent)?;
+        let old_dir = self.inode(old_parent)?;
+        let new_dir = self.inode(new_parent)?;
         self.fs.rename(
             old_dir.ino,
             old_name.as_bytes(),
@@ -324,6 +325,15 @@ impl<S: DeviceSource> FileSystemProvider for Ext4Fs<S> {
             self.parents.lock().insert(ino, new_dir.ino);
         }
         Ok(())
+    }
+
+    fn open(&self, node: NodeId, _flags: u32) -> Result<NodeId> {
+        self.fs.open(self.inode(node)?.ino)?;
+        Ok(node)
+    }
+
+    fn close(&self, node: NodeId) -> Result<()> {
+        Ok(self.fs.close(node.0 as u32)?)
     }
 
     fn detach(&self) -> Result<()> {

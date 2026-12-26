@@ -137,12 +137,21 @@ impl SerialDecoder {
     }
 }
 
+/// How many times Ctrl+C interrupted the foreground group.
+static INTERRUPTS: AtomicU64 = AtomicU64::new(0);
+
+pub fn interrupts() -> u64 {
+    INTERRUPTS.load(Ordering::Relaxed)
+}
+
 /// Posts `interrupt` to the foreground group. False if no process got it.
 fn interrupt_foreground() -> bool {
     let group = foreground();
+    INTERRUPTS.fetch_add(1, Ordering::Relaxed);
     if group == 0 || task::note::post_group(group, "interrupt") == 0 {
         return false;
     }
+    keyboard::clear_keys();
     cons::write_terminal(format_args!("^C\n"));
     true
 }

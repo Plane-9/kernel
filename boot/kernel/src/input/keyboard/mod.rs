@@ -255,7 +255,13 @@ impl Keyboard {
 
     /// Blocks the current task until the input service hands over a key.
     pub fn wait_for_key() -> Result<Key, Interrupted> {
-        KEYS_WAIT.wait_until(|| KEYS.lock().pop_front())
+        KEYS_WAIT.wait_until(|| {
+            // Keys pressed after a Ctrl+C are for the next read.
+            if crate::task::interrupted() {
+                return None;
+            }
+            Self::try_key()
+        })
     }
 
     pub fn has_key() -> bool {
@@ -315,6 +321,11 @@ pub(super) fn push_key(key: Key) {
         }
     });
     KEYS_WAIT.wake_all();
+}
+
+/// Drops the keys nobody has read yet.
+pub(super) fn clear_keys() {
+    without_interrupts(|| KEYS.lock().clear());
 }
 
 lazy_static! {

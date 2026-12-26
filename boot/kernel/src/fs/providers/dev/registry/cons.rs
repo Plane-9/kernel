@@ -29,8 +29,17 @@ struct Mode {
     crnl: AtomicBool,
 }
 
+/// A line whose read a note interrupted, for the next read to go on with.
+#[derive(Default)]
+struct Unfinished {
+    line: String,
+    /// `input::interrupts()` when the line began: a Ctrl+C since then drops it.
+    began: u64,
+}
+
 pub struct Cons {
     pending: spin::Mutex<VecDeque<u8>>,
+    unfinished: spin::Mutex<Unfinished>,
     mode: Arc<Mode>,
 }
 
@@ -51,6 +60,7 @@ impl Cons {
     fn new(mode: Arc<Mode>) -> Self {
         Self {
             pending: spin::Mutex::new(VecDeque::new()),
+            unfinished: spin::Mutex::default(),
             mode,
         }
     }
@@ -83,7 +93,12 @@ impl Cons {
 
     fn read_line(&self) -> Result<Option<String>> {
         let echo = self.mode.echo.load(Ordering::Relaxed);
-        let mut line = String::new();
+        let began = input::interrupts();
+        let unfinished = core::mem::take(&mut *self.unfinished.lock());
+        let mut line = match unfinished.began == began {
+            true => unfinished.line,
+            false => String::new(),
+        };
         loop {
             match Keyboard::wait_for_key() {
                 Ok(Key::Enter) => {
@@ -97,7 +112,10 @@ impl Cons {
                     }
                 }
                 Ok(Key::Control('d')) if line.is_empty() => return Ok(None),
-                Err(_) => return Err(FileSystemError::Interrupted),
+                Err(_) => {
+                    *self.unfinished.lock() = Unfinished { line, began };
+                    return Err(FileSystemError::Interrupted);
+                }
                 // Only reaches here with no job in front: drops the line, as shells do.
                 Ok(Key::Control('c')) => {
                     cons::write_terminal(format_args!("^C\n"));

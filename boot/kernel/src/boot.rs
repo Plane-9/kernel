@@ -8,7 +8,7 @@
 //! 4. filesystem VFS root, then /dev (providers register into it).
 //! 5. devices    virtio, then the PIT.
 //! 6. tasks      scheduler, then interrupts on, then /proc.
-//! 7. userland   /bin, init as PID 1, then the input service.
+//! 7. userland   /bin from the ramdisk, init as PID 1, then the input service.
 
 use core::{
     num::NonZeroU32,
@@ -40,6 +40,8 @@ pub fn main(boot_info: &'static mut BootInfo) -> ! {
         framebuffer,
         memory_regions,
         physical_memory_offset,
+        ramdisk_addr,
+        ramdisk_len,
         ..
     } = boot_info;
     let offset = physical_memory_offset
@@ -47,13 +49,18 @@ pub fn main(boot_info: &'static mut BootInfo) -> ! {
         .expect("physical memory offset not provided");
     let framebuffer = framebuffer.as_mut().expect("framebuffer not found");
 
+    // SAFETY: the bootloader maps the ramdisk and keeps its frames out of the usable regions.
+    let ramdisk = ramdisk_addr.into_option().map_or(&[][..], |addr| unsafe {
+        core::slice::from_raw_parts(addr as *const u8, *ramdisk_len as usize)
+    });
+
     init_cpu();
     init_memory(offset, memory_regions);
     init_console(framebuffer);
     init_filesystem();
     init_devices();
     init_tasks();
-    start_userland()
+    start_userland(ramdisk)
 }
 
 fn init_cpu() {
@@ -110,8 +117,8 @@ fn init_tasks() {
     kok!("proc initialized at /proc");
 }
 
-fn start_userland() -> ! {
-    install_bin();
+fn start_userland(ramdisk: &[u8]) -> ! {
+    install_bin(ramdisk);
 
     let root = root_spec();
     let args: Vec<&str> = root.iter().map(String::as_str).collect();
@@ -134,12 +141,12 @@ fn root_spec() -> Option<String> {
     Some(format!("root=//:ext4/:/dev/{}", name))
 }
 
-/// Copies the embedded user programs into /bin.
-fn install_bin() {
+fn install_bin(ramdisk: &[u8]) {
     let bin = Path::root().join("bin");
     fs::create_dir(&bin).expect("failed to create /bin");
-    for (name, program) in userbin::PROGRAMS {
-        install_file(&bin.join(name), program);
+    for entry in ustar::entries(ramdisk) {
+        let entry = entry.expect("corrupt ramdisk");
+        install_file(&bin.join(entry.name), entry.data);
     }
 }
 

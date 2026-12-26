@@ -10,8 +10,10 @@ extern crate alloc;
 mod error;
 mod parser;
 mod reader;
+mod script;
 
 pub use error::{ElfError, Result};
+pub use script::Script;
 
 use alloc::vec::Vec;
 

@@ -14,6 +14,7 @@ use alloc::{
     vec::Vec,
 };
 use fsp::{AttachSpec, FileSystemError, Metadata, NodeData, NodeKind, Permissions, StatChanges};
+use galadriel::Script;
 use memory::space::{USER_BASE, USER_END};
 use vfs::{Node, Path};
 use x86_64::{instructions::interrupts, structures::paging::PageTableFlags};
@@ -303,12 +304,14 @@ fn read_directory(file: &File, path: &Path, ptr: u64, len: u64) -> SysResult {
 
 /// Reads a path from user memory and resolves it as `fs::user_path` does.
 fn user_path(ptr: u64, len: u64) -> Result<UserPath, i64> {
+    fs::user_path(&copy_path(ptr, len)?).map_err(errno)
+}
+
+fn copy_path(ptr: u64, len: u64) -> Result<String, i64> {
     if len > MAX_PATH {
         return Err(ENAMETOOLONG);
     }
-    let bytes = copy_user_bytes(ptr, len)?;
-    let text = core::str::from_utf8(&bytes).map_err(|_| EINVAL)?;
-    fs::user_path(text).map_err(errno)
+    String::from_utf8(copy_user_bytes(ptr, len)?).map_err(|_| EINVAL)
 }
 
 /// Fails unless what `path` leads to is a directory, when its text requires one.
@@ -385,6 +388,8 @@ fn sys_brk(new: u64) -> SysResult {
 const MAX_PATH: u64 = 4096;
 const MAX_ARGS: u64 = 64 * 1024;
 const MAX_ELF: usize = 16 * 1024 * 1024;
+/// How many interpreters may follow each other, since one can be a script too.
+const MAX_INTERPRETERS: usize = 4;
 
 /// The NUL-terminated strings of an argument or environment block.
 fn copy_strings(ptr: u64, len: u64) -> Result<Vec<u8>, i64> {
@@ -420,7 +425,7 @@ fn sys_spawn(args_ptr: u64) -> SysResult {
         return Err(EINVAL);
     }
 
-    let user = user_path(request.path, request.path_len)?;
+    let path = copy_path(request.path, request.path_len)?;
     let args = copy_strings(request.args, request.args_len)?;
     let env = copy_strings(request.env, request.env_len)?;
 
@@ -455,9 +460,9 @@ fn sys_spawn(args_ptr: u64) -> SysResult {
     };
     drop(closed);
 
-    let buf = read_executable(&user)?;
+    let Program { name, image, args } = load_program(path, args)?;
 
-    crate::exec::spawn_elf_with_fds(user.path.as_str(), fds, Arc::from(buf), args, env)
+    crate::exec::spawn_elf_with_fds(name.as_str(), fds, Arc::from(image), args, env)
         .map(|id| id as u64)
         .map_err(exec_errno)
 }
@@ -471,15 +476,11 @@ fn sys_exec(
     env_len: u64,
     frame: &mut TrapFrame,
 ) -> SysResult {
-    if path_len > MAX_PATH {
-        return Err(ENAMETOOLONG);
-    }
-
-    let user = user_path(path_ptr, path_len)?;
+    let path = copy_path(path_ptr, path_len)?;
     let args = copy_strings(args_ptr, args_len)?;
     let env = copy_strings(env_ptr, env_len)?;
 
-    let image = read_executable(&user)?;
+    let Program { image, args, .. } = load_program(path, args)?;
     let prepared = crate::exec::prepare_elf(&image, &args, &env).map_err(exec_errno)?;
     drop(image);
     drop(args);
@@ -507,6 +508,34 @@ fn sys_exec(
     // The old program's handler is gone with its memory.
     task::note::reset();
     Ok(0)
+}
+
+struct Program {
+    /// The file that was asked for, even if an interpreter runs it.
+    name: Path,
+    image: Vec<u8>,
+    args: Vec<u8>,
+}
+
+/// Reads the program at `path`, or the interpreter that runs it if it is a script.
+fn load_program(mut path: String, mut args: Vec<u8>) -> Result<Program, i64> {
+    let user = fs::user_path(&path).map_err(errno)?;
+    let mut image = read_executable(&user)?;
+    let mut interpreters = 0;
+    while let Some(script) = Script::parse(&image) {
+        interpreters += 1;
+        if interpreters > MAX_INTERPRETERS {
+            return Err(ELOOP);
+        }
+        args = script.args(&path, &args);
+        path = String::from(script.interpreter);
+        image = read_executable(&fs::user_path(&path).map_err(errno)?)?;
+    }
+    Ok(Program {
+        name: user.path,
+        image,
+        args,
+    })
 }
 
 fn read_executable(user: &UserPath) -> Result<Vec<u8>, i64> {

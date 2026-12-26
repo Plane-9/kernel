@@ -52,7 +52,8 @@ pub mod sysnum {
     /// RFORK(flags, stack, tls) -> pid; `stack` is where an RFMEM child starts, and `tls` its
     /// thread pointer with `RFTLS`
     pub const RFORK: u64 = 26;
-    /// EXEC(path_ptr, path_len, args_ptr, args_len, env_ptr, env_len) -> (-ENOEXEC | noreturn)
+    /// EXEC(path_ptr, path_len, args_ptr, args_len, env_ptr, env_len) -> (-ENOEXEC | noreturn);
+    /// like SPAWN, runs a file that starts with `#!` with the interpreter its first line names
     pub const EXEC: u64 = 27;
     /// SETSTAT(path_ptr, path_len, changes_ptr): applies a `StatChanges`
     pub const SETSTAT: u64 = 28;

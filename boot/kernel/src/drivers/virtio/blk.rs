@@ -1,5 +1,5 @@
-use alloc::sync::Arc;
-use block::BlockDevice;
+use alloc::{sync::Arc, vec::Vec};
+use block::{BlockDevice, Cached};
 use fsp::{FileSystemError, Result};
 use spin::Mutex;
 use virtio_drivers::{
@@ -26,11 +26,14 @@ impl VirtioDriver for BlkDriver {
         let device = VirtIOBlk::<KernelHal, _>::new(transport)?;
         kok!("virtio-blk initialized");
 
-        let disk = Arc::new(VirtioDisk {
+        let disk = VirtioDisk {
             sectors: device.capacity(), // in 512-byte sectors
             read_only: device.readonly(),
             dev: Mutex::new(Raw(device)),
-        });
+        };
+        let disk = Arc::new(Cached::new(disk, cache_size()));
+        CACHES.lock().push(disk.clone());
+        memory::set_reclaim(shrink_caches);
         match register_disk("blk", disk) {
             Ok(name) => kok!("registered /dev/{}", name),
             Err(e) => kerror!("registering virtio-blk failed: {:?}", e),
@@ -43,6 +46,33 @@ const SECTOR: usize = 512;
 /// Sectors per request. Every buffer is copied through the DMA pool, so a big
 /// request would overflow it.
 const MAX_SECTORS: usize = 32; // 16 KiB or 4 pages
+
+static CACHES: Mutex<Vec<Arc<Cached<VirtioDisk>>>> = Mutex::new(Vec::new());
+
+/// Frees at least `bytes` of the caches if they have that much. Returns how much it freed.
+fn shrink_caches(bytes: usize) -> usize {
+    // Only locked while a disk is being added.
+    let Some(caches) = CACHES.try_lock() else {
+        return 0;
+    };
+    let mut freed = 0;
+    for cache in caches.iter() {
+        freed += cache.shrink(bytes.saturating_sub(freed));
+    }
+    freed
+}
+
+/// Makes every disk store what was written to it.
+pub fn flush_all() -> Result<()> {
+    let disks = CACHES.lock().clone();
+    disks.iter().try_for_each(|disk| disk.flush())
+}
+
+/// Returns how much memory to cache a disk in: a sixteenth of what is free, up to 64 MiB.
+fn cache_size() -> usize {
+    let (free, _) = memory::stats();
+    (free as usize / 16).min(64 << 20)
+}
 
 struct Raw(VirtIOBlk<KernelHal, PciTransport>);
 /// Safety: It's only used behind a Mutex below.

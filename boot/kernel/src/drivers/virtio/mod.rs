@@ -1,6 +1,6 @@
 //! VirtIO device drivers.
 
-mod blk;
+pub mod blk;
 mod net;
 
 use alloc::vec::Vec;

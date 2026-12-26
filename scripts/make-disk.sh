@@ -42,6 +42,8 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+# Debian keeps e2fsprogs out of the PATH of ordinary users.
+PATH="$PATH:/usr/sbin:/sbin"
 command -v mke2fs >/dev/null || { echo "mke2fs not found (install e2fsprogs)" >&2; exit 1; }
 
 STAGING="$(mktemp -d)"

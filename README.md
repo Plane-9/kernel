@@ -52,3 +52,20 @@ For compiling you can simply run ```cargo build``` or ```cargo build --release``
 
 ## Running
 To can run both in ```uefi``` or ```bios``` mode, you just need to run ```cargo run [mode]```.
+
+`cargo run -- --help` lists the options, such as `-T headless` for a run without a window.
+
+To run commands and get their output and exit status back:
+```
+cargo run -- uefi -T headless -C 'echo hello' -C 'echo something after hello'
+```
+This boots only the kernel and the ramdisk. Add `--full` to run them on the full system, with the services of the `userland` repository and a new disk.
+
+### Kernel parameters
+`--append 'key=value'` passes parameters to the kernel, which also shows them in `/dev/boot/params`:
+- `serial=all|log|off`: what goes to the serial port. `log` leaves the terminal out.
+- `debugcon=on|off`: copies the terminal to the debug console of QEMU.
+- `init=PATH`: the first program, `/bin/init` by default.
+- `root=ram|DEVICE`: `ram` ignores the disk and stays on the ramdisk.
+- `panic=halt|exit`: `exit` ends QEMU with status 101.
+

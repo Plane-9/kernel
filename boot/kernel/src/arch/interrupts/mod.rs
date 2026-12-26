@@ -15,6 +15,7 @@
 //! - `fn register_handlers(idt: &mut InterruptDescriptorTable)`: install any
 //!   controller-specific handlers (e.g. spurious interrupts).
 //! - `fn end_of_interrupt(irq: irq::Irq)`: acknowledge a handled IRQ.
+//! - `fn set_masked(irq: irq::Irq, masked: bool)`: stop or resume the delivery of an IRQ.
 
 mod exceptions;
 mod idt;
@@ -24,7 +25,7 @@ mod pic;
 /// The active interrupt controller.
 use self::pic as controller;
 
-pub(crate) use self::irq::Irq;
+pub(crate) use self::irq::{Irq, PCI_LINES};
 
 /// Acknowledges `irq` at the active interrupt controller.
 ///
@@ -32,6 +33,10 @@ pub(crate) use self::irq::Irq;
 /// not deliver that IRQ (or lower-priority ones) again.
 pub(crate) fn end_of_interrupt(irq: Irq) {
     controller::end_of_interrupt(irq);
+}
+
+pub(crate) fn set_masked(irq: Irq, masked: bool) {
+    controller::set_masked(irq, masked);
 }
 
 /// Loads the IDT and initializes the interrupt controller.

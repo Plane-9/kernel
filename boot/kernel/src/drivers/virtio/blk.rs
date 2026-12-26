@@ -8,6 +8,7 @@ use virtio_drivers::{
 };
 
 use super::{KernelHal, VirtioDriver};
+use crate::drivers::pci_irq::Line;
 use crate::fs::providers::dev::register_disk;
 
 pub(super) struct BlkDriver;
@@ -21,7 +22,7 @@ impl VirtioDriver for BlkDriver {
         DeviceType::Block
     }
 
-    fn attach(&self, transport: PciTransport) -> virtio_drivers::Result<()> {
+    fn attach(&self, transport: PciTransport, _: Option<Line>) -> virtio_drivers::Result<()> {
         let device = VirtIOBlk::<KernelHal, _>::new(transport)?;
         kok!("virtio-blk initialized");
 

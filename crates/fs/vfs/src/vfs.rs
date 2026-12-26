@@ -687,6 +687,17 @@ impl Vfs {
         self.provider(node.instance)?.write(node.id, offset, buf)
     }
 
+    /// Opens `node`, returning the node to do I/O on; see `FileSystemProvider::open`.
+    pub fn open(&self, node: Node, flags: u32) -> Result<Node> {
+        let id = self.provider(node.instance)?.open(node.id, flags)?;
+        Ok(Node { id, ..node })
+    }
+
+    /// Closes a node returned by `open`.
+    pub fn close(&self, node: Node) -> Result<()> {
+        self.provider(node.instance)?.close(node.id)
+    }
+
     /// Reads one page of entries; see `FileSystemProvider::read_dir`. Entry IDs belong to
     /// `dir.instance`; an entry of kind `Attachment` is the attachment node itself, not the
     /// attached root. Resolve its path to enter it.
@@ -1284,5 +1295,61 @@ mod tests {
         vfs.detach_unused().unwrap();
         assert_eq!(DETACHED.load(Ordering::SeqCst), 1);
         assert!(vfs.release_unused().is_empty());
+    }
+
+    /// Hands out a new node on every open, like a `clone` file.
+    #[derive(Default)]
+    struct Cloning {
+        next: core::sync::atomic::AtomicU64,
+        closed: Arc<spin::Mutex<Vec<u64>>>,
+    }
+
+    impl FileSystemProvider for Cloning {
+        fn attach<A: Attaching>(_: &str, _: A) -> Result<Self> {
+            Ok(Self::default())
+        }
+        fn root(&self) -> Result<NodeId> {
+            Ok(NodeId(0))
+        }
+        fn walk(&self, _: NodeId, _: &str) -> Result<NodeId> {
+            Err(FileSystemError::NotFound)
+        }
+        fn stat(&self, _: NodeId) -> Result<Metadata> {
+            Err(FileSystemError::Unsupported)
+        }
+        fn read(&self, _: NodeId, _: u64, _: &mut [u8]) -> Result<usize> {
+            Ok(0)
+        }
+        fn read_dir(&self, _: NodeId, _: u64, _: &mut Vec<DirEntry>) -> Result<Option<u64>> {
+            Ok(None)
+        }
+        fn open(&self, _: NodeId, _: u32) -> Result<NodeId> {
+            let next = self
+                .next
+                .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            Ok(NodeId(next + 1))
+        }
+        fn close(&self, node: NodeId) -> Result<()> {
+            self.closed.lock().push(node.0);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn open_picks_the_node_that_close_gets_back() {
+        let mut builder = VfsBuilder::new();
+        builder.register::<Cloning>("cloning");
+        let vfs = builder
+            .build(AttachSpec {
+                provider: "cloning".to_string(),
+                args: String::new(),
+            })
+            .unwrap();
+        let first = vfs.open(vfs.root(), fsp::OPEN_READ).unwrap();
+        let second = vfs.open(vfs.root(), fsp::OPEN_READ).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(first.instance, vfs.root().instance);
+        vfs.close(first).unwrap();
+        vfs.close(second).unwrap();
     }
 }

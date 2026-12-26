@@ -3,6 +3,7 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use alloc::{string::String, vec::Vec};
+use fsp::{OPEN_READ, OPEN_WRITE};
 
 use crate::fs::{
     self, Credentials, DirEntry, FileSystemError, Metadata, Node, NodeData, Path, Permissions,
@@ -34,12 +35,14 @@ impl FileMode {
 }
 
 /// Not `Clone`: copies would each advance their own offset.
+/// Dropping it closes the node.
 #[derive(Debug)]
 pub struct File {
     backend: Backend,
     offset: AtomicU64,
     mode: FileMode,
     append: bool,
+    is_dir: bool,
 }
 
 #[derive(Debug)]
@@ -75,6 +78,7 @@ impl File {
             offset: AtomicU64::new(0),
             mode,
             append: false,
+            is_dir: false,
         };
         (end(read, FileMode::Read), end(write, FileMode::Write))
     }
@@ -86,6 +90,7 @@ impl File {
             offset: AtomicU64::new(0),
             mode: FileMode::ReadWrite,
             append: false,
+            is_dir: false,
         })
     }
 
@@ -122,12 +127,24 @@ impl File {
         provider.write(node.id, offset, buf)
     }
 
+    /// Returns the next request, or `None` if this is not the server's end of a provider.
+    pub fn receive(&self, max: usize) -> Option<Result<Vec<u8>>> {
+        match &self.backend {
+            Backend::Server(end) => Some(end.receive(max)),
+            _ => None,
+        }
+    }
+
     pub fn read(&self, buf: &mut [u8]) -> Result<usize> {
         self.require(self.mode.is_read())?;
         let node = match &self.backend {
             Backend::Node(_, node) => *node,
             Backend::Pipe(end) => return end.read(buf),
-            Backend::Server(end) => return end.read(buf),
+            Backend::Server(end) => {
+                let request = end.receive(buf.len())?;
+                buf[..request.len()].copy_from_slice(&request);
+                return Ok(request.len());
+            }
         };
         let provider = fs::provider_of(node)?;
         let offset = self.reserve(buf.len());
@@ -286,11 +303,25 @@ impl File {
         self.append
     }
 
+    /// Cached on open, so this sends no request to the provider.
+    pub fn is_dir(&self) -> bool {
+        self.is_dir
+    }
+
     fn require(&self, allowed: bool) -> Result<()> {
         if allowed {
             Ok(())
         } else {
             Err(FileSystemError::PermissionDenied)
+        }
+    }
+}
+
+impl Drop for File {
+    fn drop(&mut self) {
+        if let Backend::Node(_, node) = self.backend {
+            // Fails only if the provider is gone, which leaves nothing to close.
+            let _ = fs::with_vfs(|vfs| vfs.close(node));
         }
     }
 }
@@ -395,20 +426,32 @@ pub fn open(path: &Path, options: OpenOptions) -> Result<File> {
         if meta.is_dir() && mode.is_write() {
             return Err(FileSystemError::IsADirectory);
         }
+
+        let mut flags = 0;
+        if mode.is_read() {
+            flags |= OPEN_READ;
+        }
+        if mode.is_write() {
+            flags |= OPEN_WRITE;
+        }
+        // Built before truncating, so that a failure there still closes the node.
+        let file = File {
+            backend: Backend::Node(located.path, vfs.open(located.node, flags)?),
+            offset: AtomicU64::new(0),
+            mode,
+            append: options.append,
+            is_dir: meta.is_dir(),
+        };
+
         // Devices have no known size, so `> /dev/cons` must not try to truncate them.
         if options.truncate && meta.size().is_some() {
             let changes = StatChanges {
                 size: Some(0),
                 ..Default::default()
             };
-            vfs.set_stat(located.node, &changes)?;
+            vfs.set_stat(file.vfs_node()?, &changes)?;
         }
 
-        Ok(File {
-            backend: Backend::Node(located.path, located.node),
-            offset: AtomicU64::new(0),
-            mode,
-            append: options.append,
-        })
+        Ok(file)
     })
 }

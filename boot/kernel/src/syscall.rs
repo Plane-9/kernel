@@ -199,9 +199,7 @@ fn sys_read(fd: u64, ptr: u64, len: u64, offset: u64) -> SysResult {
         return Err(EBADF);
     }
 
-    if let Some(node) = file.node()
-        && matches!(fs::stat_for(node).map(|m| m.kind), Ok(NodeData::Directory))
-    {
+    if file.is_dir() {
         if offset != CURRENT_OFFSET {
             file.seek(fs::SeekFrom::Start(offset)).map_err(errno)?;
         }
@@ -210,6 +208,13 @@ fn sys_read(fd: u64, ptr: u64, len: u64, offset: u64) -> SysResult {
     }
 
     let len = usize::try_from(len).map_err(|_| EINVAL)?;
+    if offset == CURRENT_OFFSET
+        && let Some(request) = file.receive(len)
+    {
+        let request = request.map_err(errno)?;
+        write_user_bytes(ptr, &request)?;
+        return Ok(request.len() as u64);
+    }
     let mut buf = Vec::new();
     buf.try_reserve_exact(len).map_err(|_| ENOMEM)?;
     buf.resize(len, 0);

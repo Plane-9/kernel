@@ -10,21 +10,39 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
+use core::marker::PhantomData;
 
 use fsp::{
     AttachSpec, Attaching, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData,
     NodeId, NodeKind, Owner, Permissions, Result, StatChanges,
 };
 
-pub struct RamFsProvider {
-    inner: spin::Mutex<RamFs>,
+/// Where modification times come from.
+pub trait Clock: 'static {
+    /// Returns the current time, in Unix seconds, if it is known.
+    fn now() -> Option<u64>;
 }
 
-impl FileSystemProvider for RamFsProvider {
+/// Leaves files without a modification time.
+pub struct NoClock;
+
+impl Clock for NoClock {
+    fn now() -> Option<u64> {
+        None
+    }
+}
+
+pub struct RamFsProvider<C = NoClock> {
+    inner: spin::Mutex<RamFs>,
+    clock: PhantomData<fn() -> C>,
+}
+
+impl<C: Clock> FileSystemProvider for RamFsProvider<C> {
     /// `args` is not used: every attachment spec with a distinct `args` gets its own, empty tree.
     fn attach<A: Attaching>(_args: &str, _: A) -> Result<Self> {
         Ok(Self {
-            inner: spin::Mutex::new(RamFs::new()),
+            inner: spin::Mutex::new(RamFs::new(C::now)),
+            clock: PhantomData,
         })
     }
 
@@ -82,6 +100,15 @@ impl FileSystemProvider for RamFsProvider {
             .lock()
             .rename(old_parent, old_name, new_parent, new_name)
     }
+
+    fn open(&self, node: NodeId, _flags: u32) -> Result<NodeId> {
+        self.inner.lock().node_mut(node)?.open += 1;
+        Ok(node)
+    }
+
+    fn close(&self, node: NodeId) -> Result<()> {
+        self.inner.lock().close(node)
+    }
 }
 
 enum Content {
@@ -97,6 +124,10 @@ struct FsNode {
     perms: Permissions,
     owner: Owner,
     modified: Option<u64>,
+    /// How many open files use this node.
+    open: usize,
+    /// No directory lists it anymore, so it goes away once closed.
+    removed: bool,
     content: Content,
 }
 
@@ -114,6 +145,7 @@ impl FsNode {
 struct RamFs {
     nodes: BTreeMap<NodeId, FsNode>,
     next_node_id: u64,
+    now: fn() -> Option<u64>,
 }
 
 /// Rejects names that cannot be a single path component.
@@ -142,7 +174,7 @@ fn to_len(size: u64) -> Result<usize> {
 impl RamFs {
     const ROOT: NodeId = NodeId(1);
 
-    fn new() -> Self {
+    fn new(now: fn() -> Option<u64>) -> Self {
         let mut nodes = BTreeMap::new();
         nodes.insert(
             Self::ROOT,
@@ -150,13 +182,16 @@ impl RamFs {
                 parent: Self::ROOT,
                 perms: Permissions::all(),
                 owner: Owner::default(),
-                modified: None,
+                modified: now(),
+                open: 0,
+                removed: false,
                 content: Content::Directory(BTreeMap::new()),
             },
         );
         Self {
             nodes,
             next_node_id: Self::ROOT.0 + 1,
+            now,
         }
     }
 
@@ -166,6 +201,32 @@ impl RamFs {
 
     fn node_mut(&mut self, id: NodeId) -> Result<&mut FsNode> {
         self.nodes.get_mut(&id).ok_or(FileSystemError::Stale)
+    }
+
+    fn touch(&mut self, id: NodeId) {
+        let now = (self.now)();
+        if let Some(node) = self.nodes.get_mut(&id) {
+            node.modified = now;
+        }
+    }
+
+    fn close(&mut self, id: NodeId) -> Result<()> {
+        let node = self.node_mut(id)?;
+        node.open = node.open.saturating_sub(1);
+        if node.removed && node.open == 0 {
+            self.nodes.remove(&id);
+        }
+        Ok(())
+    }
+
+    /// Drops a node its directory no longer lists, now or when the last file on it is closed.
+    fn drop_node(&mut self, id: NodeId) {
+        match self.nodes.get_mut(&id) {
+            Some(node) if node.open > 0 => node.removed = true,
+            _ => {
+                self.nodes.remove(&id);
+            }
+        }
     }
 
     fn children(&self, dir: NodeId) -> Result<&BTreeMap<String, NodeId>> {
@@ -247,6 +308,7 @@ impl RamFs {
             .ok_or(FileSystemError::NoSpace)?;
         grow(data, end)?;
         data[start..end].copy_from_slice(buf);
+        self.touch(id);
         Ok(buf.len())
     }
 
@@ -262,6 +324,9 @@ impl RamFs {
         if self.children(parent)?.contains_key(name) {
             return Err(FileSystemError::AlreadyExists);
         }
+        if self.node(parent)?.removed {
+            return Err(FileSystemError::NotFound);
+        }
 
         let content = match data {
             NodeData::Directory => Content::Directory(BTreeMap::new()),
@@ -276,17 +341,21 @@ impl RamFs {
 
         let id = NodeId(self.next_node_id);
         self.next_node_id += 1;
+        let modified = (self.now)();
         self.nodes.insert(
             id,
             FsNode {
                 parent,
                 perms,
                 owner,
-                modified: None,
+                modified,
+                open: 0,
+                removed: false,
                 content,
             },
         );
         self.children_mut(parent)?.insert(name.to_string(), id);
+        self.touch(parent);
         Ok(id)
     }
 
@@ -299,7 +368,8 @@ impl RamFs {
             }
         }
         self.children_mut(parent)?.remove(name);
-        self.nodes.remove(&id);
+        self.drop_node(id);
+        self.touch(parent);
         Ok(())
     }
 
@@ -314,6 +384,9 @@ impl RamFs {
         validate_name(new_name)?;
         let id = self.walk(old_parent, old_name)?;
         let existing = self.children(new_parent)?.get(new_name).copied();
+        if self.node(new_parent)?.removed {
+            return Err(FileSystemError::NotFound);
+        }
         let is_dir = self.node(id)?.kind() == NodeKind::Directory;
         if is_dir {
             // A directory can't move inside itself.
@@ -338,11 +411,13 @@ impl RamFs {
                 _ if is_dir => return Err(FileSystemError::NotADirectory),
                 _ => {}
             }
-            self.nodes.remove(&existing);
+            self.drop_node(existing);
         }
         self.children_mut(old_parent)?.remove(old_name);
         self.children_mut(new_parent)?.insert(new_name.into(), id);
         self.node_mut(id)?.parent = new_parent;
+        self.touch(old_parent);
+        self.touch(new_parent);
         Ok(())
     }
 
@@ -364,6 +439,9 @@ impl RamFs {
         let rename = match &changes.name {
             None => None,
             Some(new_name) => {
+                if node.removed {
+                    return Err(FileSystemError::NotFound);
+                }
                 if id == Self::ROOT {
                     return Err(FileSystemError::InvalidPath);
                 }
@@ -387,11 +465,13 @@ impl RamFs {
             };
             grow(data, len)?; // The only step that can still fail, so it runs first.
             data.truncate(len);
+            self.touch(id);
         }
         if let Some((old_name, new_name)) = rename {
             let siblings = self.children_mut(parent)?;
             siblings.remove(&old_name);
             siblings.insert(new_name, id);
+            self.touch(parent);
         }
         let node = self.node_mut(id)?;
         if let Some(perms) = changes.perms {

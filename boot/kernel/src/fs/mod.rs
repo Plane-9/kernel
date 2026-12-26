@@ -15,7 +15,7 @@ use fsp::{
     AttachSpec, Credentials, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData,
     Owner, Permissions, Result, StatChanges,
 };
-use ramfs::RamFsProvider;
+use ramfs::{Clock, RamFsProvider};
 use vfs::{Located, Namespace, Node, Path, Vfs, VfsBuilder};
 
 use crate::{
@@ -36,11 +36,19 @@ fn root_spec() -> AttachSpec {
     }
 }
 
+struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now() -> Option<u64> {
+        u64::try_from(time::stamp().unix_nanos() / 1_000_000_000).ok()
+    }
+}
+
 /// Registers the built-in providers and attaches the root. Needs the heap.
 /// Calling it again does nothing.
 pub fn init() -> Result<()> {
     let mut builder = VfsBuilder::new();
-    builder.register::<RamFsProvider>("ramfs");
+    builder.register::<RamFsProvider<SystemClock>>("ramfs");
     builder.register::<DevProvider>("dev");
     builder.register::<ProcProvider>("proc");
     builder.register::<Ext4Provider>("ext4");

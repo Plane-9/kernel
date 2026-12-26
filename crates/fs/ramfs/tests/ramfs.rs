@@ -4,7 +4,7 @@ use fsp::{
     AttachSpec, FileSystemError, FileSystemProvider, NodeData, NodeId, NodeKind, Owner,
     Permissions, StatChanges, Unattached,
 };
-use ramfs::RamFsProvider;
+use ramfs::{Clock, RamFsProvider};
 use vfs::{Vfs, VfsBuilder};
 
 const FILE: NodeData = NodeData::File { size: None };
@@ -432,8 +432,8 @@ fn invalid_renames() {
 
 #[test]
 fn separate_attachments_are_independent_trees() {
-    let a = RamFsProvider::attach("a", Unattached).unwrap();
-    let b = RamFsProvider::attach("b", Unattached).unwrap();
+    let a: RamFsProvider = RamFsProvider::attach("a", Unattached).unwrap();
+    let b: RamFsProvider = RamFsProvider::attach("b", Unattached).unwrap();
     a.create(a.root().unwrap(), "only-in-a", FILE, perms(), OWNER)
         .unwrap();
     assert_eq!(
@@ -513,4 +513,96 @@ fn vfs_attaches_a_second_ramfs_at_an_attachment_node() {
     );
     vfs.remove(root, "tmp").unwrap();
     assert_eq!(vfs.resolve("/tmp").err(), Some(FileSystemError::NotFound));
+}
+
+#[test]
+fn a_removed_file_lives_until_it_is_closed() {
+    let (fs, root) = ramfs();
+    let file = fs.create(root, "f", FILE, perms(), OWNER).unwrap();
+    fs.open(file, 0).unwrap();
+    fs.open(file, 0).unwrap();
+    fs.remove(root, "f").unwrap();
+    assert_eq!(fs.walk(root, "f"), Err(FileSystemError::NotFound));
+
+    fs.write(file, 0, b"still here").unwrap();
+    fs.close(file).unwrap();
+    assert_eq!(read_all(&fs, file), b"still here");
+    let rename = StatChanges {
+        name: Some("g".into()),
+        ..changes()
+    };
+    assert_eq!(fs.set_stat(file, &rename), Err(FileSystemError::NotFound));
+    fs.close(file).unwrap();
+    assert_eq!(fs.stat(file).err(), Some(FileSystemError::Stale));
+}
+
+#[test]
+fn a_replaced_file_lives_until_it_is_closed() {
+    let (fs, root) = ramfs();
+    let old = fs.create(root, "old", FILE, perms(), OWNER).unwrap();
+    fs.write(old, 0, b"old").unwrap();
+    fs.create(root, "new", FILE, perms(), OWNER).unwrap();
+    fs.open(old, 0).unwrap();
+    fs.rename(root, "new", root, "old").unwrap();
+    assert_eq!(read_all(&fs, old), b"old");
+    fs.close(old).unwrap();
+    assert!(fs.stat(old).is_err());
+}
+
+#[test]
+fn nothing_is_created_in_a_removed_directory() {
+    let (fs, root) = ramfs();
+    let dir = fs.create(root, "d", DIR, perms(), OWNER).unwrap();
+    fs.create(root, "f", FILE, perms(), OWNER).unwrap();
+    fs.open(dir, 0).unwrap();
+    fs.remove(root, "d").unwrap();
+    assert_eq!(
+        fs.create(dir, "x", FILE, perms(), OWNER),
+        Err(FileSystemError::NotFound)
+    );
+    assert_eq!(
+        fs.rename(root, "f", dir, "f"),
+        Err(FileSystemError::NotFound)
+    );
+    fs.close(dir).unwrap();
+}
+
+#[test]
+fn changes_update_the_modification_time() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TIME: AtomicU64 = AtomicU64::new(1);
+    struct Ticking;
+    impl Clock for Ticking {
+        fn now() -> Option<u64> {
+            Some(TIME.load(Ordering::SeqCst))
+        }
+    }
+    let at = |time| TIME.store(time, Ordering::SeqCst);
+    let fs = RamFsProvider::<Ticking>::attach("", Unattached).unwrap();
+    let root = fs.root().unwrap();
+    let modified = |node| fs.stat(node).unwrap().modified;
+
+    at(2);
+    let file = fs.create(root, "f", FILE, perms(), OWNER).unwrap();
+    assert_eq!((modified(root), modified(file)), (Some(2), Some(2)));
+    at(3);
+    fs.write(file, 0, b"x").unwrap();
+    assert_eq!((modified(root), modified(file)), (Some(2), Some(3)));
+    at(4);
+    let size = StatChanges {
+        size: Some(0),
+        ..changes()
+    };
+    fs.set_stat(file, &size).unwrap();
+    assert_eq!(modified(file), Some(4));
+    let mode = StatChanges {
+        perms: Some(perms()),
+        modified: Some(1),
+        ..changes()
+    };
+    fs.set_stat(file, &mode).unwrap();
+    assert_eq!(modified(file), Some(1));
+    at(5);
+    fs.remove(root, "f").unwrap();
+    assert_eq!(modified(root), Some(5));
 }

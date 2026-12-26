@@ -111,14 +111,18 @@ struct Allocator;
 
 unsafe impl GlobalAlloc for Allocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        page::with_kmem(|k| match Kind::of(layout) {
+        let kind = Kind::of(layout);
+        let count = match kind {
+            Kind::Slab(_) => 1,
+            Kind::Pages(count, _) => count,
+        };
+        page::alloc_or_reclaim(count, |k| match kind {
             Kind::Slab(class) => k.slabs.alloc(&mut k.pages, class),
             Kind::Pages(count, order) => k
                 .pages
                 .alloc_exact(count, order)
                 .map(|pfn| k.pages.virt(pfn)),
         })
-        .flatten()
         .unwrap_or(null_mut())
     }
 

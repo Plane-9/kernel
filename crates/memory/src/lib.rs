@@ -11,7 +11,7 @@ pub mod page;
 pub mod space;
 
 pub use dma::{DMA_PAGES, reserve_dma};
-pub use page::{Frames, alloc_frames, free_frames, init as init_pages, stats};
+pub use page::{Frames, alloc_frames, free_frames, init as init_pages, set_reclaim, stats};
 
 use x86_64::{
     PhysAddr, VirtAddr,

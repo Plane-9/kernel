@@ -6,7 +6,7 @@
 //! and frames are reached through the bootloader's physical memory mapping.
 
 use bootloader_api::info::{MemoryRegion, MemoryRegionKind};
-use spin::Mutex;
+use spin::{Mutex, Once};
 use x86_64::{
     PhysAddr, VirtAddr,
     instructions::interrupts::without_interrupts,
@@ -206,6 +206,40 @@ pub(crate) fn with_kmem<R>(f: impl FnOnce(&mut Kmem) -> R) -> Option<R> {
     without_interrupts(|| KMEM.lock().as_mut().map(f))
 }
 
+/// Frees memory that is only kept to go faster. Gets how many bytes are missing, and returns
+/// how many it freed.
+type Reclaim = fn(usize) -> usize;
+
+static RECLAIM: Once<Reclaim> = Once::new();
+
+/// The least to reclaim at once, so that a full memory does not need it all the time.
+const MIN_RECLAIM: u64 = 64;
+
+/// Sets what frees memory when an allocation fails.
+///
+/// It may be called from any allocation, with interrupts off and locks held, so it must not
+/// wait for a lock.
+pub fn set_reclaim(reclaim: Reclaim) {
+    RECLAIM.call_once(|| reclaim);
+}
+
+/// Runs `alloc`, which needs `count` frames, and reclaims memory for as long as it fails.
+pub(crate) fn alloc_or_reclaim<R>(
+    count: u64,
+    mut alloc: impl FnMut(&mut Kmem) -> Option<R>,
+) -> Option<R> {
+    loop {
+        if let Some(found) = with_kmem(&mut alloc)? {
+            return Some(found);
+        }
+        // The frames must also be contiguous, so freeing enough of them may take a few tries.
+        let bytes = count.max(MIN_RECLAIM).checked_mul(PAGE_SIZE)?;
+        if bytes > stats().1 || RECLAIM.get()?(bytes as usize) == 0 {
+            return None;
+        }
+    }
+}
+
 /// Hands every `Usable` region to the page allocator and enables the heap.
 ///
 /// # Safety
@@ -270,7 +304,7 @@ fn frame(pfn: u32) -> PhysFrame {
 
 /// `2^order` physically contiguous frames, aligned to their size.
 pub fn alloc_frames(order: usize) -> Option<PhysFrame> {
-    with_kmem(|k| k.pages.alloc(order)).flatten().map(frame)
+    alloc_or_reclaim(1 << order, |k| k.pages.alloc(order)).map(frame)
 }
 
 /// # Safety

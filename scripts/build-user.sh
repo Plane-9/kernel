@@ -12,7 +12,8 @@ flag=""; [ "$PROFILE" = "release" ] && flag="--release"
 cd "$ROOT/usr"
 cargo build $flag --locked --target "$TARGET" --workspace
 
-rm -rf "$OUT"; mkdir -p "$OUT"
+# Not emptied: the programs of the userland repository are there too.
+mkdir -p "$OUT"
 for dir in programs/*/; do
     name="$(basename "$dir")"
     cp "$CARGO_TARGET_DIR/$TARGET/$PROFILE/$name" "$OUT/$name"

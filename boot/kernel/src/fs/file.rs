@@ -4,11 +4,42 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use alloc::{string::String, vec::Vec};
 use fsp::{OPEN_READ, OPEN_WRITE};
+use spin::Mutex;
+use x86_64::instructions::interrupts::without_interrupts;
 
 use crate::fs::{
     self, Credentials, DirEntry, FileSystemError, Metadata, Node, NodeData, Path, Permissions,
     Result, StatChanges, pipe, server,
 };
+use crate::task::WaitQueue;
+
+/// The files being appended to: the end must not move between finding it and writing there.
+static APPENDING: Mutex<Vec<Node>> = Mutex::new(Vec::new());
+static APPENDED: WaitQueue = WaitQueue::new();
+
+/// The right to append to a node, one holder at a time.
+struct Appending(Node);
+
+impl Appending {
+    fn new(node: Node) -> Result<Self> {
+        APPENDED.wait_until(|| {
+            let mut appending = APPENDING.lock();
+            if appending.contains(&node) {
+                return None;
+            }
+            appending.push(node);
+            Some(())
+        })?;
+        Ok(Appending(node))
+    }
+}
+
+impl Drop for Appending {
+    fn drop(&mut self) {
+        without_interrupts(|| APPENDING.lock().retain(|node| *node != self.0));
+        APPENDED.wake_all();
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SeekFrom {
@@ -119,12 +150,22 @@ impl File {
     pub fn write_at(&self, offset: u64, buf: &[u8]) -> Result<usize> {
         self.require(self.mode.is_write())?;
         let node = self.vfs_node()?;
+        if self.append {
+            return Ok(self.append_to(node, buf)?.1);
+        }
+        fs::provider_of(node)?.write(node.id, offset, buf)
+    }
+
+    /// Writes at the end of `node`. Returns where that was and the bytes written.
+    fn append_to(&self, node: Node, buf: &[u8]) -> Result<(u64, usize)> {
         let provider = fs::provider_of(node)?;
-        let offset = match self.append {
-            true => provider.stat(node.id)?.size().unwrap_or(0),
-            false => offset,
+        // Only files with a size have an end to agree on, and a device may block for long.
+        let Some(_) = provider.stat(node.id)?.size() else {
+            return Ok((0, provider.write(node.id, 0, buf)?));
         };
-        provider.write(node.id, offset, buf)
+        let _appending = Appending::new(node)?;
+        let end = provider.stat(node.id)?.size().unwrap_or(0);
+        Ok((end, provider.write(node.id, end, buf)?))
     }
 
     /// Returns the next request, or `None` if this is not the server's end of a provider.
@@ -160,13 +201,12 @@ impl File {
             Backend::Pipe(end) => return end.write(buf),
             Backend::Server(end) => return end.write(buf),
         };
-        let provider = fs::provider_of(node)?;
         if self.append {
-            let offset = provider.stat(node.id)?.size().unwrap_or(0);
-            let written = provider.write(node.id, offset, buf)?;
+            let (offset, written) = self.append_to(node, buf)?;
             self.offset.store(offset + written as u64, Ordering::SeqCst);
             return Ok(written);
         }
+        let provider = fs::provider_of(node)?;
         let offset = self.reserve(buf.len());
         let written = provider.write(node.id, offset, buf);
         self.unreserve(buf.len(), &written);

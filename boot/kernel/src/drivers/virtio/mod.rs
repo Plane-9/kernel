@@ -18,7 +18,7 @@ use virtio_drivers::{
     },
 };
 
-use super::pci::PciDevice;
+use super::{pci::PciDevice, pci_irq::Line};
 use memory::{self, DMA_PAGES};
 
 /// Interface between PCI enumeration and a virtio device driver.
@@ -29,8 +29,13 @@ trait VirtioDriver: Sync {
     /// The kind of virtio device this driver handles.
     fn device_type(&self) -> DeviceType;
 
-    /// Takes ownership of a device of that kind
-    fn attach(&self, transport: PciTransport) -> virtio_drivers::Result<()>;
+    /// Returns whether the driver handles interrupts.
+    fn uses_interrupts(&self) -> bool {
+        false
+    }
+
+    /// Takes ownership of the device. `line` is `None` if it raises no interrupts.
+    fn attach(&self, transport: PciTransport, line: Option<Line>) -> virtio_drivers::Result<()>;
 }
 
 // !! VirtIO Drivers !!
@@ -121,6 +126,9 @@ unsafe impl Hal for KernelHal {
     }
 }
 
+/// Offset in the PCI configuration space.
+const INTERRUPT_LINE: u8 = 0x3C;
+
 struct PortCam;
 
 fn pci(f: DeviceFunction) -> PciDevice {
@@ -150,7 +158,12 @@ fn attach(root: &mut PciRoot<PortCam>, function: DeviceFunction, driver: &dyn Vi
     let name = driver.name();
     kinfo!("{} found at {:?}", name, function);
 
-    root.set_command(function, Command::MEMORY_SPACE | Command::BUS_MASTER);
+    let line = pci(function).read(INTERRUPT_LINE) as u8;
+    let line = Line::new(line).filter(|_| driver.uses_interrupts());
+    let mut command = Command::MEMORY_SPACE | Command::BUS_MASTER;
+    // An interrupt nobody acknowledges would block a shared line.
+    command.set(Command::INTERRUPT_DISABLE, line.is_none());
+    root.set_command(function, command);
 
     // SAFETY: this is the only driver for `device_function`, and nothing else
     // accesses the device while the transport exists.
@@ -163,7 +176,7 @@ fn attach(root: &mut PciRoot<PortCam>, function: DeviceFunction, driver: &dyn Vi
         }
     };
 
-    if let Err(e) = driver.attach(transport) {
+    if let Err(e) = driver.attach(transport, line) {
         kerror!("{}: initialization failed: {:?}", name, e);
     }
 }

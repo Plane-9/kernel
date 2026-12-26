@@ -9,7 +9,10 @@ use virtio_drivers::{
 };
 
 use crate::{
-    drivers::virtio::{KernelHal, VirtioDriver},
+    drivers::{
+        pci_irq::Line,
+        virtio::{KernelHal, VirtioDriver},
+    },
     fs::providers::dev::{NetworkInterface, NetworkStats, register_net},
 };
 
@@ -33,7 +36,11 @@ impl VirtioDriver for NetDriver {
         DeviceType::Network
     }
 
-    fn attach(&self, transport: PciTransport) -> Result<()> {
+    fn uses_interrupts(&self) -> bool {
+        true
+    }
+
+    fn attach(&self, transport: PciTransport, line: Option<Line>) -> Result<()> {
         let device = VirtIONet::<KernelHal, _, QUEUE_SIZE>::new(transport, BUFFER_LEN)?;
 
         let mac = device.mac_address();
@@ -47,7 +54,7 @@ impl VirtioDriver for NetDriver {
             mac[5]
         );
 
-        let interface = Arc::new(VirtIoNetInterface::new(device));
+        let interface = Arc::new(VirtIoNetInterface::new(device, line));
         match register_net("eth", interface) {
             Ok(name) => kok!("registered /dev/{}", name),
             Err(err) => kerror!("registering virtio-net failed: {:?}", err),
@@ -61,6 +68,7 @@ type Device = VirtIONet<KernelHal, PciTransport, QUEUE_SIZE>;
 
 struct VirtIoNetInterface {
     device: Mutex<Device>,
+    line: Option<Line>,
     mac: [u8; 6],
     mtu: AtomicUsize,
     up: AtomicBool,
@@ -69,11 +77,12 @@ struct VirtIoNetInterface {
 }
 
 impl VirtIoNetInterface {
-    pub fn new(device: Device) -> Self {
+    pub fn new(device: Device, line: Option<Line>) -> Self {
         let mac = device.mac_address();
 
         Self {
             device: Mutex::new(device),
+            line,
             mac,
             mtu: AtomicUsize::new(MAX_MTU),
             up: AtomicBool::new(false),
@@ -110,7 +119,15 @@ impl NetworkInterface for VirtIoNetInterface {
     }
 
     fn rx_avail(&self) -> usize {
-        usize::from(self.is_up() && self.device.lock().can_recv())
+        if !self.is_up() {
+            return 0;
+        }
+        let mut device = self.device.lock();
+        let ready = device.can_recv()
+            || self.line.as_ref().is_some_and(|line| {
+                line.rearm(|| drop(device.ack_interrupt())) && device.can_recv()
+            });
+        usize::from(ready)
     }
 
     fn rx_read(&self, buf: &mut [u8]) -> fsp::Result<usize> {

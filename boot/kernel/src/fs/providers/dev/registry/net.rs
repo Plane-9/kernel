@@ -9,16 +9,16 @@ use core::time::Duration;
 use fsp::{FileSystemError, POLL_IN, POLL_OUT, Result};
 use spin::RwLock;
 
-use crate::{
-    fs::providers::dev::{
+use crate::fs::{
+    poll,
+    providers::dev::{
         Device,
         prot::{Control, ControlRequest, DataCtrlProtocol},
         scheme::DeviceIndexingScheme,
     },
-    task,
 };
 
-/// The NIC raises no interrupt, so a blocked read looks this often.
+/// Polling interval for a NIC without an interrupt line.
 const RX_POLL: Duration = Duration::from_millis(1);
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -48,7 +48,8 @@ pub trait NetworkInterface: Send + Sync {
     /// Sets the maximum transmission unit (MTU) in bytes.
     fn set_mtu(&self, mtu: usize) -> Result<()>;
 
-    /// Returns the number of packets available to read.
+    /// Returns the number of packets available to read. After it returns 0, the next one
+    /// calls `poll::notify` if the NIC has an interrupt line.
     fn rx_avail(&self) -> usize;
     /// Receives one packet into `buf`.
     ///
@@ -164,14 +165,15 @@ impl DataCtrlProtocol for NetInterface {
     // A stream of packets, so the file position means nothing.
     fn data_read(&self, _offset: u64, buf: &mut [u8]) -> Result<usize> {
         loop {
+            let seen = poll::changes();
             let n = self.inter.rx_read(buf)?;
             // 0 is end of file: only for a down interface or an empty buffer.
             if n > 0 || buf.is_empty() || !self.inter.is_up() {
                 return Ok(n);
             }
-            task::sleep(RX_POLL);
-            if task::interrupted() {
-                return Err(FileSystemError::Interrupted);
+            if self.inter.rx_avail() == 0 {
+                let again = time::ticks() + time::duration_to_ticks(RX_POLL);
+                poll::wait(seen, Some(again))?;
             }
         }
     }

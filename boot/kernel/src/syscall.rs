@@ -13,7 +13,10 @@ use alloc::{
     sync::Arc,
     vec::Vec,
 };
-use fsp::{AttachSpec, FileSystemError, Metadata, NodeData, NodeKind, Permissions, StatChanges};
+use fsp::{
+    AttachSpec, Credentials, FileSystemError, Metadata, NodeData, NodeKind, Permissions,
+    StatChanges,
+};
 use galadriel::Script;
 use memory::space::{USER_BASE, USER_END};
 use vfs::{Node, Path};
@@ -904,6 +907,10 @@ fn sys_noted(saved_at: u64, frame: &mut TrapFrame) -> Result<(), i64> {
 }
 
 fn sys_deffsp(name_ptr: u64, name_len: u64) -> SysResult {
+    // Clients trust a provider by its name, which is free while its server is not running.
+    if task::try_credentials().is_none_or(|cred| cred.uid != Credentials::SYS) {
+        return Err(EPERM);
+    }
     if name_len > NAME_MAX as u64 {
         return Err(ENAMETOOLONG);
     }

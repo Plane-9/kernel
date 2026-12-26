@@ -40,7 +40,7 @@ pub mod sysnum {
     pub const YIELD: u64 = 19;
     /// SLEEP(ms)
     pub const SLEEP: u64 = 20;
-    /// DEFFSP(name_ptr, name_len) -> (-EEXIST | chan_fd)
+    /// DEFFSP(name_ptr, name_len) -> (-EPERM | -EEXIST | chan_fd): only for the superuser
     pub const DEFFSP: u64 = 22;
     /// FSYNC(fd)
     pub const FSYNC: u64 = 23;

@@ -40,7 +40,7 @@ pub extern "C" fn dispatch(regs: &mut TrapFrame) {
         sysnum::EXIT => sys_exit(regs[0], regs[1], regs[2], regs[3], regs[4]),
         sysnum::WRITE => sys_write(regs[0], regs[1], regs[2], regs[3]),
         sysnum::READ => sys_read(regs[0], regs[1], regs[2], regs[3]),
-        sysnum::OPEN => sys_open(regs[0], regs[1], regs[2]),
+        sysnum::OPEN => sys_open(regs[0], regs[1], regs[2], regs[3]),
         sysnum::CLOSE => sys_close(regs[0]),
         sysnum::SEEK => sys_seek(regs[0], regs[1], regs[2]),
         sysnum::BRK => sys_brk(regs[0]),
@@ -76,6 +76,7 @@ pub extern "C" fn dispatch(regs: &mut TrapFrame) {
         sysnum::CLOCK => sys_clock(regs[0]),
         sysnum::POLL => sys_poll(regs[0], regs[1], regs[2]),
         sysnum::FDFLAGS => sys_fdflags(regs[0], regs[1]),
+        sysnum::FSETSTAT => sys_fsetstat(regs[0], regs[1]),
         sysnum::NOTEACT => sys_noteact(regs[0], regs[1], regs[2]),
         _ => Err(ENOSYS),
     };
@@ -317,7 +318,15 @@ fn check_dir_only(path: &UserPath) -> Result<(), i64> {
     Ok(())
 }
 
-fn sys_open(path_ptr: u64, path_len: u64, flags: u64) -> SysResult {
+/// The permissions in `mode`, if it has nothing else.
+fn to_perms(mode: u64) -> Result<u16, i64> {
+    match mode {
+        0..=0o777 => Ok(mode as u16),
+        _ => Err(EINVAL),
+    }
+}
+
+fn sys_open(path_ptr: u64, path_len: u64, flags: u64, mode: u64) -> SysResult {
     let user = user_path(path_ptr, path_len)?;
     match check_dir_only(&user) {
         // As on Linux, `open` cannot create a directory.
@@ -325,7 +334,12 @@ fn sys_open(path_ptr: u64, path_len: u64, flags: u64) -> SysResult {
         other => other?,
     }
 
+    let perms = match flags & of::MODE {
+        0 => FILE_PERMS,
+        _ => to_perms(mode)?,
+    };
     let opts = fs::OpenOptions::new()
+        .perms(perms)
         .read(flags & of::READ != 0)
         .write(flags & of::WRITE != 0)
         .append(flags & of::APPEND != 0)
@@ -527,6 +541,10 @@ fn sys_create(path_ptr: u64, path_len: u64, args_ptr: u64, args_len: u64) -> Sys
     let args_str = core::str::from_utf8(&args_bytes).map_err(|_| EINVAL)?;
     let args: Vec<&str> = args_str.split('\0').filter(|s| !s.is_empty()).collect();
 
+    let perms_at = |i: usize, default: u16| match args.get(i) {
+        Some(mode) => to_perms(u64::from_str_radix(mode, 8).map_err(|_| EINVAL)?),
+        None => Ok(default),
+    };
     let kind = args.first().ok_or(EINVAL)?;
     // Only a directory may be named with a trailing slash.
     if user.dir_only && *kind != "dir" {
@@ -539,11 +557,11 @@ fn sys_create(path_ptr: u64, path_len: u64, args_ptr: u64, args_len: u64) -> Sys
                 .map(|num_str| num_str.parse::<u64>().map_err(|_| EINVAL))
                 .transpose()?;
 
-            fs::create(path, NodeData::File { size }, FILE_PERMS).map_err(errno)?;
+            fs::create(path, NodeData::File { size }, perms_at(2, FILE_PERMS)?).map_err(errno)?;
             Ok(0)
         }
         &"dir" => {
-            fs::create(path, NodeData::Directory, DIR_PERMS).map_err(errno)?;
+            fs::create(path, NodeData::Directory, perms_at(1, DIR_PERMS)?).map_err(errno)?;
             Ok(0)
         }
         &"sym" => {
@@ -607,7 +625,28 @@ fn sys_readsym(path_ptr: u64, path_len: u64, buf_ptr: u64) -> SysResult {
 fn sys_setstat(path_ptr: u64, path_len: u64, changes_ptr: u64) -> SysResult {
     let user = user_path(path_ptr, path_len)?;
     check_dir_only(&user)?;
+    let changes = user_changes(changes_ptr)?;
+    fs::set_stat(&user.path, &changes).map_err(change_errno)?;
+    Ok(0)
+}
 
+fn sys_fsetstat(fd: u64, changes_ptr: u64) -> SysResult {
+    let changes = user_changes(changes_ptr)?;
+    let file = task::fds().lock().get(fd as Fd).ok_or(EBADF)?;
+    file.node().ok_or(EINVAL)?;
+    file.set_stat(&changes).map_err(change_errno)?;
+    Ok(0)
+}
+
+fn change_errno(err: FileSystemError) -> i64 {
+    match err {
+        // As on Linux, changing what is not yours is EPERM.
+        FileSystemError::PermissionDenied => EPERM,
+        err => errno(err),
+    }
+}
+
+fn user_changes(changes_ptr: u64) -> Result<StatChanges, i64> {
     let raw = copy_user_bytes(changes_ptr, size_of::<RawChanges>() as u64)?;
     let u32_at = |at: usize| u32::from_le_bytes(raw[at..at + 4].try_into().unwrap());
     let u64_at = |at: usize| u64::from_le_bytes(raw[at..at + 8].try_into().unwrap());
@@ -616,20 +655,14 @@ fn sys_setstat(path_ptr: u64, path_len: u64, changes_ptr: u64) -> SysResult {
         return Err(EINVAL);
     }
     let field = |bit: u32| mask & bit != 0;
-    let changes = StatChanges {
+    Ok(StatChanges {
         perms: field(setstat::MODE).then(|| Permissions::from_octal(u32_at(4) as u16)),
         uid: field(setstat::UID).then(|| u32_at(8)),
         gid: field(setstat::GID).then(|| u32_at(12)),
         size: field(setstat::SIZE).then(|| u64_at(16)),
         modified: field(setstat::MTIME).then(|| u64_at(24)),
         name: None,
-    };
-    fs::set_stat(&user.path, &changes).map_err(|e| match e {
-        // As on Linux, changing what is not yours is EPERM.
-        FileSystemError::PermissionDenied => EPERM,
-        e => errno(e),
-    })?;
-    Ok(0)
+    })
 }
 
 fn sys_fdflags(fd: u64, flags: u64) -> SysResult {

@@ -271,6 +271,23 @@ impl File {
         fs::with_vfs(|vfs| vfs.set_stat(node, &changes))
     }
 
+    /// Applies `changes` to the file, wherever it is now. The size only takes a file open for
+    /// writing, as the permissions may have changed since.
+    pub fn set_stat(&self, changes: &StatChanges) -> Result<()> {
+        let node = self.vfs_node()?;
+        if changes.size.is_some() && !self.mode.is_write() {
+            return Err(FileSystemError::InvalidArgument);
+        }
+        let to_check = StatChanges {
+            size: None,
+            ..changes.clone()
+        };
+        fs::with_ns(|vfs, _, cred| {
+            vfs.check_change(cred, node, &to_check)?;
+            vfs.set_stat(node, changes)
+        })
+    }
+
     pub fn read_dir(&self) -> Result<Vec<DirEntry>> {
         self.require(self.mode.is_read())?;
         let node = self.vfs_node()?;
@@ -334,7 +351,7 @@ impl core::fmt::Write for File {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenOptions {
     pub read: bool,
     pub write: bool,
@@ -342,6 +359,22 @@ pub struct OpenOptions {
     pub truncate: bool,
     pub create: bool,
     pub create_new: bool,
+    /// The permissions of a file this creates.
+    pub perms: u16,
+}
+
+impl Default for OpenOptions {
+    fn default() -> Self {
+        Self {
+            read: false,
+            write: false,
+            append: false,
+            truncate: false,
+            create: false,
+            create_new: false,
+            perms: fs::FILE_PERMS,
+        }
+    }
 }
 
 impl OpenOptions {
@@ -380,6 +413,11 @@ impl OpenOptions {
         self
     }
 
+    pub fn perms(mut self, perms: u16) -> Self {
+        self.perms = perms;
+        self
+    }
+
     pub fn open(self, path: &Path) -> Result<File> {
         open(path, self)
     }
@@ -403,7 +441,7 @@ impl OpenOptions {
 pub fn open(path: &Path, options: OpenOptions) -> Result<File> {
     let mode = options.mode()?;
     let new_file = NodeData::File { size: None };
-    let perms = Permissions::from_octal(fs::FILE_PERMS);
+    let perms = Permissions::from_octal(options.perms);
 
     fs::with_ns(|vfs, ns, cred| {
         let located = match vfs.locate_in(ns, cred, path) {

@@ -8,7 +8,8 @@ pub mod sysnum {
     pub const WRITE: u64 = 1;
     /// READ(fd, buf, buf_len, offset)
     pub const READ: u64 = 2;
-    /// OPEN(path_ptr, path_len, flags)
+    /// OPEN(path_ptr, path_len, flags, mode): `mode` is for a file this creates, and is read
+    /// only with `open_flags::MODE`; without it the file gets 0644
     pub const OPEN: u64 = 3;
     /// CLOSE(fd)
     pub const CLOSE: u64 = 4;
@@ -19,7 +20,9 @@ pub mod sysnum {
     /// SEEK(fd, offset, whence) -> new position: moves the file position to `offset`
     /// (an i64) counted from `whence`, one of `seek_whence`
     pub const SEEK: u64 = 7;
-    /// CREATE(path_ptr, path_len, args_ptr, args_len) -> (-EEXIST | 0)
+    /// CREATE(path_ptr, path_len, args_ptr, args_len) -> (-EEXIST | 0); the arguments are
+    /// NUL-separated: `file [size [mode]]`, `dir [mode]`, `sym target` or
+    /// `att provider [args]`, with the mode in octal
     pub const CREATE: u64 = 8;
     /// REMOVE(path_ptr, path_len)
     pub const REMOVE: u64 = 9;
@@ -72,6 +75,9 @@ pub mod sysnum {
     pub const POLL: u64 = 34;
     /// FDFLAGS(fd, flags) -> old `fd_flags`; `u64::MAX` only reads them
     pub const FDFLAGS: u64 = 35;
+    /// FSETSTAT(fd, changes_ptr): SETSTAT on an open file; changing the size takes a
+    /// descriptor open for writing
+    pub const FSETSTAT: u64 = 36;
     /// NOTEACT(note_ptr, note_len, action) -> old action: what the process does with a note,
     /// one of `note_actions`; `u64::MAX` only reads it
     pub const NOTEACT: u64 = 37;
@@ -129,6 +135,8 @@ pub mod open_flags {
     pub const APPEND: u64 = 16;
     pub const EXCL: u64 = 32;
     pub const CLOEXEC: u64 = 64;
+    /// OPEN has a `mode` argument
+    pub const MODE: u64 = 128;
 }
 
 pub mod fd_flags {

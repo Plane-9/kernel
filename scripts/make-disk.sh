@@ -76,6 +76,13 @@ elif [ -z "$SRC" ]; then
     else
         echo "warning: target/userbin is empty; run scripts/build-user.sh first" >&2
     fi
+    # Staged by install.sh of the userland repository.
+    if compgen -G "$ROOT/target/services/*.toml" >/dev/null; then
+        mkdir -p "$SRC/lib/sys9/services"
+        install -m 644 "$ROOT/target/services/"*.toml "$SRC/lib/sys9/services/"
+    else
+        echo "warning: no services in target/services; run install.sh of the userland" >&2
+    fi
 fi
 
 [ -d "$SRC" ] || { echo "not a directory: $SRC" >&2; exit 1; }
@@ -107,6 +114,12 @@ if [ "$FIXTURE" = 1 ]; then
 fi
 
 mke2fs -q -F "${MKE2FS_ARGS[@]}" "$OUT"
+
+if [ "$FIXTURE" = 0 ]; then
+    # `-d` keeps the owners of the host, whose uid may be that of some user of the image.
+    find "$SRC" -mindepth 1 -printf 'sif "/%P" uid 0\nsif "/%P" gid 0\n' |
+        debugfs -w -f - "$OUT" >/dev/null 2>&1
+fi
 
 # ---- verify -----------------------------------------------------------------
 

@@ -1117,6 +1117,10 @@ name = "users"
 version = "0.1.0"
 
 [[package]]
+name = "ustar"
+version = "0.1.0"
+
+[[package]]
 name = "utf8-zero"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

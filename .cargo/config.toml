@@ -2,4 +2,4 @@
 bindeps = true
 
 [alias]
-host-test = "test -p memory -p vfs -p ramfs -p ext4 -p console -p galadriel -p sched -p ustar"
+host-test = "test -p memory -p vfs -p ramfs -p block -p ext4 -p console -p galadriel -p sched -p ustar"

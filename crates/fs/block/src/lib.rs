@@ -1,8 +1,10 @@
 #![no_std]
 extern crate alloc;
 
+mod cache;
 mod partition;
 
+pub use cache::Cached;
 pub use partition::{Partition, read_mbr};
 
 use fsp::Result;

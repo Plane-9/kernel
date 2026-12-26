@@ -6,3 +6,5 @@ license.workspace = true
 
 [dependencies]
 fsp.workspace = true
+spin.workspace = true
+x86_64.workspace = true

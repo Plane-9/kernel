@@ -101,6 +101,8 @@ name = "block"
 version = "0.1.0"
 dependencies = [
  "fsp",
+ "spin",
+ "x86_64",
 ]
 
 [[package]]

@@ -29,7 +29,7 @@ pub mod note;
 mod sleep;
 mod switch;
 
-pub use sched::{Children, Fd, KILLED, KillError, Select, Share, State, TaskInfo};
+pub use sched::{Action, Children, End, Fd, KillError, Select, Share, State, TaskInfo};
 pub use sleep::{sleep, wake_at, wake_expired};
 
 pub type FdTable = sched::FdTable<File>;
@@ -124,9 +124,10 @@ pub fn killed() -> bool {
     with(|s| s.current_task().killed.is_some())
 }
 
-/// Exits with the code the task was killed with.
+/// Ends the task as its killer decided.
 pub fn exit_killed() -> ! {
-    exit_with(with(|s| s.current_task().killed).unwrap_or(KILLED))
+    let end = with(|s| s.current_task().killed.clone());
+    exit_with(end.unwrap_or(End::killed(sched::KILL_NOTE)))
 }
 
 /// Whether a wait should stop: the task was killed, or its process has a note to run.
@@ -270,6 +271,7 @@ fn insert_task(
     entry: Option<Box<dyn FnOnce() + Send>>,
     (stack, top, rsp): Stack,
     UserRegs { fs_base, fpu }: UserRegs,
+    space_is_copy: bool,
 ) -> Option<u64> {
     let fpu = Box::try_new(fpu).ok()?;
     let hw = Hw {
@@ -283,6 +285,7 @@ fn insert_task(
         fpu,
     };
     let creator = with(|s| s.current_task().process());
+    let forked = matches!(start, Start::Process { .. }) && space_is_copy;
     let parent = (waitable == Waitable::Yes).then_some(creator);
     let mut task = Task::new(name, parent, hw);
     let group = with(|s| s.group_of(creator));
@@ -293,7 +296,11 @@ fn insert_task(
         (Start::Process { .. }, _) => task,
     };
     let task = Box::try_new(task).ok()?;
-    Some(with(|s| s.insert(task)))
+    Some(with(|s| {
+        let id = s.insert(task);
+        s.inherit(s.current(), id, forked);
+        id
+    }))
 }
 
 fn spawn_task(name: &str, res: Resources, f: impl FnOnce() + Send + 'static) -> u64 {
@@ -307,6 +314,7 @@ fn spawn_task(name: &str, res: Resources, f: impl FnOnce() + Send + 'static) -> 
         Some(Box::new(f)),
         new_stack(),
         UserRegs::fresh(),
+        false,
     )
     .expect("out of memory")
 }
@@ -338,6 +346,7 @@ pub fn spawn_user_with_fds(
         None,
         new_user_stack(frame)?,
         UserRegs::fresh(),
+        false,
     )
 }
 
@@ -353,7 +362,7 @@ pub fn fork_current(
     // The child's memory is a copy, so its handler and thread-local storage are still there.
     let fs_base = with(|s| s.current_task().data.fs_base);
     let start = Start::Process { new_group };
-    let id = insert_task(
+    insert_task(
         &name,
         start,
         waitable,
@@ -362,9 +371,8 @@ pub fn fork_current(
         None,
         new_user_stack(frame)?,
         UserRegs::inherited(fs_base),
-    )?;
-    with(|s| s.set_handler(id, s.handler(s.current_task().process())));
-    Some(id)
+        true,
+    )
 }
 
 /// A new thread of the current process: it shares everything but its registers.
@@ -379,6 +387,7 @@ pub fn spawn_thread(fs_base: u64, waitable: Waitable, frame: &TrapFrame) -> Opti
         None,
         new_user_stack(frame)?,
         UserRegs::inherited(fs_base),
+        false,
     )
 }
 
@@ -391,14 +400,19 @@ pub fn set_fs_base(addr: u64) {
     });
 }
 
-/// Ends the whole process: the other tasks exit with `code` too.
-pub fn exit_process(code: i32) -> ! {
-    kill_others(code);
-    exit_with(code)
+/// Ends the whole process: the other tasks end the same way.
+pub fn exit_process(end: End) -> ! {
+    kill_others(end.clone());
+    exit_with(end)
 }
 
-pub fn kill_others(code: i32) {
-    with(|s| s.kill_others(s.current(), code));
+pub fn kill_others(end: End) {
+    with(|s| s.kill_others(s.current(), end));
+}
+
+/// Makes `process` adopt the children of processes that end.
+pub fn set_init(process: u64) {
+    with(|s| s.set_init(process));
 }
 
 // ---- exit and wait ----------------------------------------------------------
@@ -406,17 +420,17 @@ pub fn kill_others(code: i32) {
 static EXITED: WaitQueue = WaitQueue::new();
 
 pub fn exit() -> ! {
-    exit_with(0)
+    exit_with(End::Exited(0))
 }
 
-pub fn exit_with(code: i32) -> ! {
+pub fn exit_with(end: End) -> ! {
     close_files();
     release_namespace();
     // Let wait observe exit only after the user address space has been released.
     drop(detach_current_space());
     with(|s| {
         let id = s.current();
-        s.record_exit(id, code);
+        s.record_exit(id, end);
     });
     EXITED.wake_all();
     schedule(State::Dead);
@@ -444,7 +458,7 @@ fn release_namespace() {
 }
 
 /// `None`: still running. `Some(None)`: not our child, or already waited for.
-fn try_wait(id: u64) -> Option<Option<i32>> {
+fn try_wait(id: u64) -> Option<Option<End>> {
     with(|s| {
         let me = s.current();
         s.poll_wait(me, id)
@@ -459,13 +473,13 @@ pub fn wait_children(select: Select, nohang: bool) -> Result<Children, Interrupt
     })
 }
 
-pub fn idle_until_exit(pid: u64) -> Option<i32> {
+pub fn idle_until_exit(pid: u64) -> Option<End> {
     loop {
         interrupts::disable();
         match try_wait(pid) {
-            Some(code) => {
+            Some(end) => {
                 interrupts::enable();
-                return code;
+                return end;
             }
             None if with(|s| s.has_ready()) => {
                 interrupts::enable();

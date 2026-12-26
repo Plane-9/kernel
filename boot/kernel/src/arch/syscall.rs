@@ -124,6 +124,43 @@ pub extern "C" fn timer_entry() {
     )
 }
 
+/// Defines the entry of a CPU exception, which calls `handler(frame, error, vector)` with the
+/// same frame as a syscall. The error code, if the CPU pushes one, is where `rax` belongs.
+macro_rules! exception_entry {
+    ($name:ident, $vector:literal, $first:literal, $handler:path) => {
+        #[unsafe(naked)]
+        pub extern "C" fn $name() {
+            core::arch::naked_asm!(
+                $first,
+                "push rcx", "push rdx", "push rsi", "push rdi",
+                "push r8", "push r9", "push r10", "push r11",
+                "push rbx", "push rbp", "push r12", "push r13", "push r14", "push r15",
+                "cld",
+                "pushfq",
+                "btr qword ptr [rsp], 18",
+                "popfq",
+                "mov rdi, rsp",
+                "mov rsi, rax",
+                "mov edx, {vector}",
+                "call {handler}",
+                "pop r15", "pop r14", "pop r13", "pop r12", "pop rbp", "pop rbx",
+                "pop r11", "pop r10", "pop r9", "pop r8",
+                "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rax",
+                "iretq",
+                vector = const $vector,
+                handler = sym $handler,
+            )
+        }
+    };
+    ($name:ident, $vector:literal, $handler:path) => {
+        exception_entry!($name, $vector, "push rax\nxor eax, eax", $handler);
+    };
+    ($name:ident, $vector:literal, with_error, $handler:path) => {
+        exception_entry!($name, $vector, "xchg rax, [rsp]", $handler);
+    };
+}
+pub(crate) use exception_entry;
+
 /// `switch` returns here with RSP pointing at a new task's TrapFrame.
 #[unsafe(naked)]
 pub unsafe extern "C" fn return_to_user() {

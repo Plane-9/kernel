@@ -57,17 +57,41 @@ pub fn exec_with_env(path: &str, args: &[&str], env: &[&str]) -> Result<()> {
     raw::exec(path, args, &env)
 }
 
-/// Blocks until the child `pid` exits and returns its exit code.
+/// Blocks until the child `pid` ends. Returns its exit code, or 128 plus the signal number of
+/// the note that ended it, as shells report it.
 #[cfg(feature = "spawn")]
 pub fn wait(pid: u64) -> Result<i32> {
     let file = File::open(format!("/proc/self/wait/{}", pid))?;
-    let mut buf = [0; 16];
+    let mut buf = [0; abi::NOTE_MAX + 16];
     // The status is consumed by this read, so there is no second one.
     let n = file.read(&mut buf)?;
-    core::str::from_utf8(&buf[..n])
-        .ok()
-        .and_then(|code| code.trim().parse().ok())
-        .ok_or(Error::EINVAL)
+    let end = core::str::from_utf8(&buf[..n]).map_err(|_| Error::EINVAL)?;
+    match end.trim().split_once(' ') {
+        Some((_, note)) => Ok(note_status(note)),
+        None => end.trim().parse().map_err(|_| Error::EINVAL),
+    }
+}
+
+#[cfg(feature = "spawn")]
+fn note_status(note: &str) -> i32 {
+    let signal = match note {
+        "hangup" => 1,
+        "interrupt" => 2,
+        "quit" => 3,
+        "illegal" => 4,
+        "trap" => 5,
+        "abort" => 6,
+        "bus" => 7,
+        "fpe" => 8,
+        "kill" => 9,
+        "usr1" => 10,
+        "segv" => 11,
+        "usr2" => 12,
+        "pipe" => 13,
+        "alarm" => 14,
+        _ => 15,
+    };
+    128 + signal
 }
 
 /// Makes `new_fd` the same open file as `fd`, closing what `new_fd` held.

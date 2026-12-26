@@ -4,7 +4,7 @@
 
 use x86_64::instructions::interrupts;
 
-use super::{KillError, with};
+use super::{Action, End, KillError, with};
 use crate::arch::{fpu::FpuState, syscall::TrapFrame};
 
 pub const MAX_NOTE: usize = 128;
@@ -39,6 +39,33 @@ pub fn set_handler(handler: u64) {
     with(|s| s.set_handler(s.current_task().process(), handler));
 }
 
+/// Drops the handler and the actions that do not outlive the program.
+pub fn reset() {
+    with(|s| s.reset_notes(s.current_task().process()));
+}
+
+pub fn action(note: &str) -> Action {
+    with(|s| s.action(s.current_task().process(), note))
+}
+
+/// Returns false if the action cannot be set.
+pub fn set_action(note: &str, action: Action) -> bool {
+    with(|s| s.set_action(s.current_task().process(), note, action))
+}
+
+/// Puts the process of `id` in a new job, which holds everything it starts from now on.
+pub fn start_job(id: u64) -> Result<(), KillError> {
+    with(|s| {
+        let process = s.get(id).ok_or(KillError::NotFound)?.process();
+        s.start_job(process)
+    })
+}
+
+/// Posts `note` to every process of `job`, on behalf of the current one.
+pub fn post_job(job: u64, note: &str) -> Result<(), KillError> {
+    with(|s| s.post_job(s.current_task().process(), job, note))
+}
+
 pub fn noted() {
     with(|s| s.noted(s.current()));
 }
@@ -55,9 +82,27 @@ pub fn return_to_user(frame: &mut TrapFrame) {
     };
     if enter_handler(frame, handler, &note).is_none() {
         // Without room on its stack for the note, the process cannot handle it.
-        let _ = with(|s| s.kill(s.current()));
         interrupts::enable();
-        super::exit_killed();
+        super::exit_process(End::Killed(note));
+    }
+}
+
+/// Runs the handler on a note the current instruction caused. Ends the process if it cannot
+/// handle it, since going on would only cause it again.
+pub fn fault(frame: &mut TrapFrame, note: &str) {
+    let handler = with(|s| s.take_fault(s.current(), note));
+    if handler
+        .and_then(|handler| enter_handler(frame, handler, note))
+        .is_none()
+    {
+        crate::serial_println!(
+            "task {}: {note} at {:#x}, cr2 {:#x}",
+            super::current(),
+            frame.rip,
+            x86_64::registers::control::Cr2::read_raw()
+        );
+        interrupts::enable();
+        super::exit_process(End::killed(note));
     }
 }
 

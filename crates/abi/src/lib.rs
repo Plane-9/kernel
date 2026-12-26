@@ -2,7 +2,7 @@
 
 pub mod sysnum {
     /// EXIT(code, flags, word, addr, len): ends the process, or with `exit_flags::THREAD` only
-    /// the caller. `word` and `addr`, `len` are read only with `CLEAR` and `UNMAP`
+    /// the caller. `word` and `addr`, `len` are read only with `CLEAR`, `UNMAP` and `NOTE`
     pub const EXIT: u64 = 0;
     /// WRITE(fd, buf, buf_len, offset)
     pub const WRITE: u64 = 1;
@@ -58,7 +58,7 @@ pub mod sysnum {
     /// `futex_ops::WAKE` wakes up to `value` waiters and returns how many
     pub const FUTEX: u64 = 29;
     /// NOTIFY(handler): notes start `handler(saved, note_ptr, note_len)` instead of ending
-    /// the process; 0 restores that. The handler must not return: it ends with NOTED
+    /// the process; 0 restores that. The note `kill` always ends it. The handler must not return: it ends with NOTED
     pub const NOTIFY: u64 = 30;
     /// NOTED(saved): resumes what the note interrupted, `saved` being the handler's first
     /// argument; a syscall it interrupted fails with EINTR
@@ -72,6 +72,9 @@ pub mod sysnum {
     pub const POLL: u64 = 34;
     /// FDFLAGS(fd, flags) -> old `fd_flags`; `u64::MAX` only reads them
     pub const FDFLAGS: u64 = 35;
+    /// NOTEACT(note_ptr, note_len, action) -> old action: what the process does with a note,
+    /// one of `note_actions`; `u64::MAX` only reads it
+    pub const NOTEACT: u64 = 37;
 }
 
 /// READ and WRITE at this offset use the file position.
@@ -209,6 +212,18 @@ pub mod exit_flags {
     pub const CLEAR: u64 = 2;
     /// With `THREAD`: unmap `addr`, `len`, which may hold the caller's stack
     pub const UNMAP: u64 = 4;
+    /// End the process as if the note at `addr`, `len` had killed it
+    pub const NOTE: u64 = 8;
+}
+
+pub mod note_actions {
+    /// Run the handler, or end the process without one; `child`, `winch`, `urgent`,
+    /// `continue`, `tstp`, `ttin` and `ttou` do nothing
+    pub const DEFAULT: u64 = 0;
+    /// Do nothing, also after EXEC
+    pub const IGNORE: u64 = 1;
+    /// Run the handler, also for the notes that do nothing by default
+    pub const CATCH: u64 = 2;
 }
 
 pub mod rfork_flags {

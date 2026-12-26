@@ -1,14 +1,18 @@
 use core::time::Duration;
 
 use abi::{
-    CURRENT_OFFSET, DirEntry, MAX_FDS, NAME_MAX, PollFd, SpawnArgs, Stat,
+    CURRENT_OFFSET, DirEntry, MAX_FDS, NAME_MAX, NOTE_MAX, PollFd, SpawnArgs, Stat,
     StatChanges as RawChanges, clock_id,
     errno::*,
-    exit_flags, fd_flags, futex_ops, kind, mmap_prot, open_flags as of, poll_events,
+    exit_flags, fd_flags, futex_ops, kind, mmap_prot, note_actions, open_flags as of, poll_events,
     rfork_flags::{RFFD, RFMEM, RFNOTEG, RFNOWAIT, RFNS, RFPROC, RFTLS},
     seek_whence, setstat, sysnum,
 };
-use alloc::{string::ToString, sync::Arc, vec::Vec};
+use alloc::{
+    string::{String, ToString},
+    sync::Arc,
+    vec::Vec,
+};
 use fsp::{AttachSpec, FileSystemError, Metadata, NodeData, NodeKind, Permissions, StatChanges};
 use memory::space::{USER_BASE, USER_END};
 use vfs::{Node, Path};
@@ -17,7 +21,7 @@ use x86_64::{instructions::interrupts, structures::paging::PageTableFlags};
 use crate::{
     arch::{fpu::FpuState, syscall::TrapFrame},
     fs::{self, DIR_PERMS, FILE_PERMS, File, SYMLINK_PERMS, UserPath},
-    task::{self, Fd},
+    task::{self, Action, End, Fd},
 };
 
 type SysResult = Result<u64, i64>;
@@ -72,6 +76,7 @@ pub extern "C" fn dispatch(regs: &mut TrapFrame) {
         sysnum::CLOCK => sys_clock(regs[0]),
         sysnum::POLL => sys_poll(regs[0], regs[1], regs[2]),
         sysnum::FDFLAGS => sys_fdflags(regs[0], regs[1]),
+        sysnum::NOTEACT => sys_noteact(regs[0], regs[1], regs[2]),
         _ => Err(ENOSYS),
     };
     regs.rax = match res {
@@ -82,8 +87,11 @@ pub extern "C" fn dispatch(regs: &mut TrapFrame) {
 }
 
 fn sys_exit(code: u64, flags: u64, word: u64, addr: u64, len: u64) -> SysResult {
+    if flags & exit_flags::NOTE != 0 {
+        task::exit_process(End::Killed(user_note(addr, len)?));
+    }
     if flags & exit_flags::THREAD == 0 {
-        task::exit_process(code as i32);
+        task::exit_process(End::Exited(code as i32));
     }
     // The thread no longer runs user code, so its stack can go.
     if flags & exit_flags::UNMAP != 0 {
@@ -92,7 +100,7 @@ fn sys_exit(code: u64, flags: u64, word: u64, addr: u64, len: u64) -> SysResult 
     if flags & exit_flags::CLEAR != 0 {
         clear_and_wake(word)?;
     }
-    task::exit_with(code as i32);
+    task::exit_with(End::Exited(code as i32));
 }
 
 fn clear_and_wake(word: u64) -> Result<(), i64> {
@@ -189,6 +197,9 @@ fn sys_write(fd: u64, ptr: u64, len: u64, offset: u64) -> SysResult {
             file.write_at(offset, &buf)
         }
     };
+    if written == Err(FileSystemError::BrokenPipe) && file.node().is_none() {
+        let _ = task::note::post(task::current(), "pipe");
+    }
     written.map(|n| n as u64).map_err(errno)
 }
 
@@ -466,7 +477,7 @@ fn sys_exec(
     } = prepared;
     let new_space = Arc::try_new(space).map_err(|_| ENOMEM)?;
     // As on Linux, the new program starts alone in its process.
-    task::kill_others(task::KILLED);
+    task::kill_others(End::Exited(0));
     let old_space = task::replace_current_space(new_space).map_err(|new_space| {
         drop(new_space);
         EINVAL
@@ -479,7 +490,7 @@ fn sys_exec(
 
     frame.replace_user_context(entry_point, stack_pointer);
     // The old program's handler is gone with its memory.
-    task::note::set_handler(0);
+    task::note::reset();
     Ok(0)
 }
 
@@ -753,6 +764,33 @@ fn sys_notify(handler: u64) -> SysResult {
     }
     task::note::set_handler(handler);
     Ok(0)
+}
+
+fn user_note(ptr: u64, len: u64) -> Result<String, i64> {
+    if len == 0 || len > NOTE_MAX as u64 {
+        return Err(EINVAL);
+    }
+    String::from_utf8(copy_user_bytes(ptr, len)?).map_err(|_| EINVAL)
+}
+
+fn sys_noteact(note_ptr: u64, note_len: u64, action: u64) -> SysResult {
+    let note = user_note(note_ptr, note_len)?;
+    let old = match task::note::action(&note) {
+        Action::Default => note_actions::DEFAULT,
+        Action::Ignore => note_actions::IGNORE,
+        Action::Catch => note_actions::CATCH,
+    };
+    let action = match action {
+        u64::MAX => return Ok(old),
+        note_actions::DEFAULT => Action::Default,
+        note_actions::IGNORE => Action::Ignore,
+        note_actions::CATCH => Action::Catch,
+        _ => return Err(EINVAL),
+    };
+    if !task::note::set_action(&note, action) {
+        return Err(EINVAL);
+    }
+    Ok(old)
 }
 
 /// Flags user code may set: carry, parity, adjust, zero, sign, direction and overflow.

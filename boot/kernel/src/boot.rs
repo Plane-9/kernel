@@ -138,13 +138,14 @@ fn start_userland(ramdisk: &[u8]) -> ! {
         .map_err(ExecError::Io)
         .and_then(|path| exec::spawn_path(name, &path, &args))
         .unwrap_or_else(|e| panic!("failed to start {path}: {e:?}"));
+    task::set_init(init);
     kok!("init started");
 
     // After init, so init is PID 1.
     input::spawn_service();
 
-    let code = task::idle_until_exit(init);
-    panic!("init exited: {code:?}");
+    let end = task::idle_until_exit(init);
+    panic!("init ended: {end:?}");
 }
 
 fn root_spec() -> Option<String> {

@@ -9,7 +9,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use fsp::{AttachSpec, Attaching, NodeId, NodeKind, Owner};
+use fsp::{AttachSpec, Attaching, Credentials, NodeId, NodeKind, Owner};
 use vfs::Path;
 
 use crate::{
@@ -17,7 +17,7 @@ use crate::{
         self, DirEntry, FileSystemError, FileSystemProvider, Metadata, NodeData, Permissions,
         Result,
     },
-    task::{self, Children, KillError, Select, State, TaskInfo},
+    task::{self, Children, End, KillError, Select, State, TaskInfo},
 };
 
 /// Packed into a `NodeId` as `[pid + 1: 32][kind: 8][index: 24]`;
@@ -40,7 +40,7 @@ enum Entry {
     /// `/proc/<pid>/wait/<child>`: reading it blocks until the child exits.
     Wait(u64, u64),
     /// `/proc/<pid>/wait/{any,g<group>,<child>}[.nohang]`: reading it collects one
-    /// matching child as `pid code`, or `0 0` if `.nohang` and they all run.
+    /// matching child as `pid code [note]`, or `0 0` if `.nohang` and they all run.
     WaitFor(u64, Select, bool),
     /// One `fd flags` line per open descriptor, with the flags of `open`.
     FdFlags(u64),
@@ -270,13 +270,15 @@ fn state_name(state: State) -> &'static str {
 
 fn status_text(info: &TaskInfo) -> String {
     let parent = info.parent.map_or(String::from("-"), |p| p.to_string());
+    let job = info.job.map_or(String::from("-"), |job| job.to_string());
     let fds = task::fds_of(info.id).map_or(0, |fds| fds.lock().fds().count());
     format!(
-        "pid {}\nprocess {}\ngroup {}\nparent {}\nname {}\nstate {}\nfds {}\n",
+        "pid {}\nprocess {}\ngroup {}\nparent {}\njob {}\nname {}\nstate {}\nfds {}\n",
         info.id,
         info.process,
         info.group,
         parent,
+        job,
         info.name,
         state_name(info.state),
         fds
@@ -315,6 +317,14 @@ fn symlink_target(entry: Entry, info: &TaskInfo) -> Result<String> {
     }
 }
 
+/// The exit code, or -1 and the note that ended the child.
+fn end_text(end: &End) -> String {
+    match end {
+        End::Exited(code) => format!("{}\n", code),
+        End::Killed(note) => format!("-1 {}\n", note),
+    }
+}
+
 /// The contents of a readable file; generated on each read.
 fn contents(entry: Entry, info: &TaskInfo) -> Result<String> {
     match entry {
@@ -326,12 +336,12 @@ fn contents(entry: Entry, info: &TaskInfo) -> Result<String> {
         // Only the parent may collect the status, or it would be lost to it.
         Entry::Wait(pid, _) if pid != task::current() => Err(FileSystemError::PermissionDenied),
         Entry::Wait(_, child) => match task::wait_children(Select::Child(child), false)? {
-            Children::Exited(_, code) => Ok(format!("{}\n", code)),
+            Children::Exited(_, end) => Ok(end_text(&end)),
             _ => Err(FileSystemError::NotFound),
         },
         Entry::WaitFor(pid, ..) if pid != task::current() => Err(FileSystemError::PermissionDenied),
         Entry::WaitFor(_, select, nohang) => match task::wait_children(select, nohang)? {
-            Children::Exited(child, code) => Ok(format!("{} {}\n", child, code)),
+            Children::Exited(child, end) => Ok(format!("{} {}", child, end_text(&end))),
             Children::Running => Ok(String::from("0 0\n")),
             Children::None => Err(FileSystemError::NotFound),
         },
@@ -386,11 +396,26 @@ fn control(pid: u64, command: &str) -> Result<()> {
                 .map_err(|_| FileSystemError::InvalidArgument)?;
             task::note::set_group(pid, group).map_err(kill_error)
         }
+        "job" => task::note::start_job(pid).map_err(kill_error),
+        "notejob" => note_job(&args),
         "attach" => attach::attach(pid, &args),
         "detach" => attach::detach(pid, &args),
         "dup" => dup(pid, &args),
         _ => Err(FileSystemError::InvalidArgument),
     }
+}
+
+/// `notejob JOB NOTE`: posts a note to every process of a job. Only sys may, as they can
+/// belong to any user.
+fn note_job(args: &[&str]) -> Result<()> {
+    let [job, note] = args else {
+        return Err(FileSystemError::InvalidArgument);
+    };
+    let job = job.parse().map_err(|_| FileSystemError::InvalidArgument)?;
+    if task::credentials_of(task::current()).is_none_or(|cred| cred.uid != Credentials::SYS) {
+        return Err(FileSystemError::PermissionDenied);
+    }
+    task::note::post_job(job, note_text(note)?).map_err(kill_error)
 }
 
 /// `dup OLD NEW`: makes descriptor `NEW` the same open file as `OLD`.

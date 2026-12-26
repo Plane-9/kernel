@@ -6,7 +6,9 @@ use spin::Mutex;
 
 use crate::{
     drivers::{debugcon, framebuffer::FramebufferWriter},
+    input,
     params::{self, Serial},
+    task,
 };
 
 static CONSOLE: Mutex<Option<Console<FramebufferScreen>>> = Mutex::new(None);
@@ -120,15 +122,24 @@ pub fn geometry() -> Geometry {
 }
 
 pub fn set_font_size(size: u16) {
-    with_console(|console| {
-        console.set_font_size(size);
-    });
+    change_grid(|console| console.set_font_size(size));
 }
 
 pub fn set_font_weight(weight: u16) {
-    with_console(|console| {
-        console.set_font_weight(weight);
+    change_grid(|console| console.set_font_weight(weight));
+}
+
+/// Runs `change`, and tells the foreground group if the text grid is another size after it.
+fn change_grid(change: impl FnOnce(&mut Console<FramebufferScreen>)) {
+    let resized = with_console(|console| {
+        let before = console.dimensions();
+        change(console);
+        console.dimensions() != before
     });
+    let group = input::foreground();
+    if resized == Some(true) && group != 0 {
+        task::note::post_group(group, "winch");
+    }
 }
 
 /// Writes to the screen and the serial port, so the console works from either.

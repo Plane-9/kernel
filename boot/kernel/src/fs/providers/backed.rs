@@ -8,6 +8,8 @@ use fsp::{
 };
 use spin::Mutex;
 
+use crate::fs;
+
 pub struct Backing {
     provider: Arc<dyn FileSystemProvider>,
     node: NodeId,
@@ -24,17 +26,10 @@ impl Backing {
     }
 
     pub fn load(&self) -> Result<Vec<u8>> {
-        let mut data = Vec::new();
-        let mut chunk = [0; 512];
-        loop {
-            match self
-                .provider
-                .read(self.node, data.len() as u64, &mut chunk)?
-            {
-                0 => return Ok(data),
-                n => data.extend_from_slice(&chunk[..n]),
-            }
-        }
+        let size = self.provider.stat(self.node)?.size();
+        fs::read_whole(size, usize::MAX, |offset, buf| {
+            self.provider.read(self.node, offset, buf)
+        })
     }
 
     // TODO: not atomic, a crash while writing can leave the file damaged.

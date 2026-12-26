@@ -195,15 +195,17 @@ impl File {
         Ok(())
     }
 
+    /// Reads the rest of the file. Fails with `OutOfBounds` if it is more than `max` bytes.
+    pub fn read_up_to(&self, max: usize) -> Result<Vec<u8>> {
+        let size = self
+            .node()
+            .and_then(|_| self.metadata().ok()?.size())
+            .map(|size| size.saturating_sub(self.position()));
+        fs::read_whole(size, max, |_, buf| self.read(buf))
+    }
+
     pub fn read_to_end(&self) -> Result<Vec<u8>> {
-        let mut data = Vec::new();
-        let mut chunk = [0u8; 512];
-        loop {
-            match self.read(&mut chunk)? {
-                0 => return Ok(data),
-                n => data.extend_from_slice(&chunk[..n]),
-            }
-        }
+        self.read_up_to(usize::MAX)
     }
 
     pub fn read_to_string(&self) -> Result<String> {

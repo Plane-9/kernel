@@ -488,21 +488,11 @@ fn read_executable(user: &UserPath) -> Result<Vec<u8>, i64> {
     let path = fs::canonicalize(&user.path).map_err(errno)?;
     fs::check_executable(&path).map_err(errno)?;
     let file = fs::open(&path, fs::OpenOptions::new().read(true)).map_err(errno)?;
-    let mut image = Vec::new();
-    let mut chunk = [0; 512];
-
-    loop {
-        let n = file.read(&mut chunk).map_err(|_| EIO)?;
-        if n == 0 {
-            return Ok(image);
-        }
-        let new_len = image.len().checked_add(n).ok_or(EFBIG)?;
-        if new_len > MAX_ELF {
-            return Err(EFBIG);
-        }
-        image.try_reserve(n).map_err(|_| ENOMEM)?;
-        image.extend_from_slice(&chunk[..n]);
-    }
+    file.read_up_to(MAX_ELF).map_err(|e| match e {
+        FileSystemError::OutOfBounds => EFBIG,
+        FileSystemError::NoSpace => ENOMEM,
+        _ => EIO,
+    })
 }
 
 fn exec_errno(e: crate::exec::ExecError) -> i64 {

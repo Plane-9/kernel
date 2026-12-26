@@ -185,6 +185,42 @@ pub fn read(path: &Path, offset: u64, buf: &mut [u8]) -> Result<usize> {
     provider_of(node)?.read(node.id, offset, buf)
 }
 
+/// The least and the most that `read_whole` asks for at a time.
+const MIN_CHUNK: usize = 4 * 1024;
+const MAX_CHUNK: usize = 64 * 1024;
+
+/// Calls `read` with a position and a buffer until it returns 0, and returns all it read.
+/// `size` is how much to expect, if known.
+///
+/// Fails with `OutOfBounds` past `max` bytes, and with `NoSpace` if there is no memory.
+pub fn read_whole(
+    size: Option<u64>,
+    max: usize,
+    mut read: impl FnMut(u64, &mut [u8]) -> Result<usize>,
+) -> Result<Vec<u8>> {
+    let mut data = Vec::new();
+    if let Some(size) = size {
+        // With room for the read that finds the end. The size may be wrong, so this may fail.
+        let expected = usize::try_from(size).map_or(max, |size| size.min(max));
+        let _ = data.try_reserve_exact(expected.saturating_add(MIN_CHUNK));
+    }
+    loop {
+        let start = data.len();
+        data.try_reserve(MIN_CHUNK)
+            .map_err(|_| FileSystemError::NoSpace)?;
+        let chunk = (data.capacity() - start).min(MAX_CHUNK);
+        data.resize(start + chunk, 0);
+        let n = read(start as u64, &mut data[start..])?.min(chunk);
+        data.truncate(start + n);
+        if n == 0 {
+            return Ok(data);
+        }
+        if data.len() > max {
+            return Err(FileSystemError::OutOfBounds);
+        }
+    }
+}
+
 /// The whole file.
 pub fn read_to_end(path: &Path) -> Result<Vec<u8>> {
     File::open(path)?.read_to_end()

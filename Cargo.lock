@@ -369,10 +369,12 @@ checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
 [[package]]
 name = "fsp"
 version = "0.1.0"
+source = "git+https://github.com/Plane-9/fsp?rev=2fe33b746383415646ef17ef7bab16a2c47e8325#2fe33b746383415646ef17ef7bab16a2c47e8325"
 
 [[package]]
 name = "fsproto"
 version = "0.1.0"
+source = "git+https://github.com/Plane-9/fsp?rev=2fe33b746383415646ef17ef7bab16a2c47e8325#2fe33b746383415646ef17ef7bab16a2c47e8325"
 dependencies = [
  "fsp",
 ]

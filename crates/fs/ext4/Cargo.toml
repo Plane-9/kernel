@@ -6,5 +6,5 @@ license.workspace = true
 
 [dependencies]
 spin.workspace = true
-fsp = { path = "../fsp" }
+fsp.workspace = true
 block = { path = "../block" }

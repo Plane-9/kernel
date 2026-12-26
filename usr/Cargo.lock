@@ -53,10 +53,21 @@ dependencies = [
 [[package]]
 name = "fsp"
 version = "0.1.0"
+source = "git+https://github.com/Plane-9/fsp?rev=2fe33b746383415646ef17ef7bab16a2c47e8325#2fe33b746383415646ef17ef7bab16a2c47e8325"
+
+[[package]]
+name = "fsp-server"
+version = "0.1.0"
+source = "git+https://github.com/Plane-9/fsp?rev=2fe33b746383415646ef17ef7bab16a2c47e8325#2fe33b746383415646ef17ef7bab16a2c47e8325"
+dependencies = [
+ "fsp",
+ "fsproto",
+]
 
 [[package]]
 name = "fsproto"
 version = "0.1.0"
+source = "git+https://github.com/Plane-9/fsp?rev=2fe33b746383415646ef17ef7bab16a2c47e8325#2fe33b746383415646ef17ef7bab16a2c47e8325"
 dependencies = [
  "fsp",
 ]
@@ -133,8 +144,7 @@ name = "plane9"
 version = "0.1.0"
 dependencies = [
  "abi",
- "fsp",
- "fsproto",
+ "fsp-server",
  "linked_list_allocator",
 ]
 

@@ -16,7 +16,7 @@ pc-keyboard = "0.8.0"
 memory = { path = "../../crates/memory" }
 console = { path = "../../crates/console" }
 vfs = { path = "../../crates/fs/vfs" }
-fsp = { path = "../../crates/fs/fsp" }
+fsp.workspace = true
 block = { path = "../../crates/fs/block" }
 ramfs = { path = "../../crates/fs/ramfs" }
 ext4 = { path = "../../crates/fs/ext4" }
@@ -27,4 +27,4 @@ sched = { path = "../../crates/execution/sched" }
 userbin = { path = "../../crates/execution/userbin" }
 time = { path = "../../crates/execution/time" }
 abi = { path = "../../crates/abi" }
-fsproto = { path = "../../crates/fs/fsproto" }
+fsproto.workspace = true

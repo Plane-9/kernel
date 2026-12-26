@@ -4,9 +4,7 @@ members = [
     "boot/init",
     "boot/kernel",
     "crates/memory",
-    "crates/fs/fsp", 
     "crates/fs/vfs",
-    "crates/fs/fsproto",
     "crates/fs/ramfs",
     "crates/fs/block",
     "crates/fs/ext4",
@@ -30,6 +28,8 @@ license = "MPL-2.0"
 bootloader_api = "0.11.12"
 x86_64 = "0.15.2"
 spin = "0.9"
+fsp = { git = "https://github.com/Plane-9/fsp", rev = "2fe33b746383415646ef17ef7bab16a2c47e8325" }
+fsproto = { git = "https://github.com/Plane-9/fsp", rev = "2fe33b746383415646ef17ef7bab16a2c47e8325" }
 
 [package]
 name = "basic"

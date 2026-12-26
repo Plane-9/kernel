@@ -43,6 +43,10 @@ rustup target add x86_64-unknown-none --toolchain nightly
 ### Building User Programs
 You can use the `./scripts/build-user.sh` script to build the user programs. They are located in usr/programs.
 
+`init`, `sys9`, `netd` and others live in the `userland` repository: its `install.sh` adds them and their services. Then `./scripts/make-disk.sh` creates `disk.img` with everything.
+
+The build packs `target/userbin` into a `ustar` ramdisk, which the kernel unpacks into `/bin`. Set `PLANE9_USERBIN` to pack another directory.
+
 # Compiling
 For compiling you can simply run ```cargo build``` or ```cargo build --release```.
 

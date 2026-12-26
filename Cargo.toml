@@ -44,3 +44,20 @@ ovmf-prebuilt = "0.2.4"
 init = { path = "boot/init", artifact = "bin", target = "x86_64-unknown-none" }
 bootloader = "0.11.17"
 tar = { version = "0.4", default-features = false }
+
+# The kernel is an artifact build-dependency, and those are not optimized by default.
+[profile.release.build-override]
+opt-level = 3
+
+# Only optimize the dependencies the kernel runs a lot: the host tools would take minutes.
+[profile.release.package]
+"*" = { opt-level = 0 }
+digest = { opt-level = 3 }
+fsp = { opt-level = 3 }
+fsproto = { opt-level = 3 }
+hmac = { opt-level = 3 }
+pbkdf2 = { opt-level = 3 }
+sha2 = { opt-level = 3 }
+spin = { opt-level = 3 }
+virtio-drivers = { opt-level = 3 }
+x86_64 = { opt-level = 3 }
